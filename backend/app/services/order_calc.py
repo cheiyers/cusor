@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import AuditLog, OrderLine, SalesOrder
@@ -18,6 +18,9 @@ def confirm_and_calculate(db: Session, order: SalesOrder, *, actor: str, line_id
     calculable = [l for l in lines if l.status in {"pending", "failed", "stale", "success"}]
     # skip invalid
     skipped_invalid = [l for l in lines if l.status == "invalid"]
+
+    if not calculable:
+        raise ValueError("没有可计算的订单行（可能全部为校验失败/不可用行），请先修正后再确认")
 
     if len(calculable) > settings.max_confirm_lines:
         raise ValueError(f"单次确认行数超过 {settings.max_confirm_lines}")
@@ -58,8 +61,17 @@ def confirm_and_calculate(db: Session, order: SalesOrder, *, actor: str, line_id
     return order
 
 
-def mark_line_stale_on_edit(line: OrderLine) -> None:
-    if line.status in {"success", "failed"}:
+def clear_line_snapshot(db: Session, line: OrderLine) -> None:
+    """Remove persisted calculation snapshot so stale/invalid lines cannot leak old results."""
+    if line.snapshot is not None:
+        db.delete(line.snapshot)
+        db.flush()
+        line.snapshot = None
+
+
+def mark_line_stale_on_edit(db: Session, line: OrderLine) -> None:
+    if line.status in {"success", "failed", "stale"}:
+        clear_line_snapshot(db, line)
         line.status = "stale"
         line.failure_code = ""
         line.failure_reason = "行数据已修改，待重算"

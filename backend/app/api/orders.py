@@ -30,7 +30,7 @@ from app.schemas import (
 )
 from app.security import ROLE_CLERK, ROLE_MASTER, ROLE_VIEWER, require_roles
 from app.services.import_orders import import_excel
-from app.services.order_calc import confirm_and_calculate, mark_line_stale_on_edit
+from app.services.order_calc import clear_line_snapshot, confirm_and_calculate, mark_line_stale_on_edit
 from app.services.param_parser import parse_param_column
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -76,7 +76,7 @@ def aggregate_summary(
     agg: dict[str, RequirementSummaryOut] = {}
     for order in orders:
         for line in order.lines:
-            if not line.snapshot:
+            if line.status != "success" or not line.snapshot:
                 continue
             for s in line.snapshot.summary_lines:
                 if s.is_semi and not include_semi:
@@ -166,20 +166,34 @@ def update_line(
     line.quantity = payload.quantity
     line.delivery_date = payload.delivery_date
     line.param_raw = payload.param_raw
+    prev_status = line.status
     line.params.clear()
     parsed = parse_param_column(payload.param_raw)
-    if parsed.error_code:
+    if payload.quantity <= 0:
+        clear_line_snapshot(db, line)
+        line.status = "invalid"
+        line.failure_code = "ROW_INVALID"
+        line.failure_reason = "数量必须大于 0"
+        line.quantity = payload.quantity
+    elif parsed.error_code:
+        clear_line_snapshot(db, line)
         line.status = "invalid"
         line.failure_code = parsed.error_code
         line.failure_reason = parsed.error_message or ""
     else:
         for k, v in parsed.params.items():
             db.add(OrderLineParam(order_line_id=line.id, param_code=k, param_value=v))
-        if line.status == "invalid":
+        if prev_status in {"success", "failed", "stale"}:
+            mark_line_stale_on_edit(db, line)
+        elif prev_status == "invalid":
+            clear_line_snapshot(db, line)
             line.status = "pending"
             line.failure_code = ""
             line.failure_reason = ""
-        mark_line_stale_on_edit(line)
+        else:
+            line.status = "pending"
+            line.failure_code = ""
+            line.failure_reason = ""
     line.warnings = " | ".join(parsed.warnings)
     if order.status.startswith("calc_") or order.status == "pending_recalc":
         order.status = "pending_recalc"
@@ -229,14 +243,16 @@ def order_details(
     order = _load_order(db, order_id)
     details: list[RequirementDetail] = []
     for line in order.lines:
-        if line.snapshot:
-            snap = db.scalars(
-                select(RequirementSnapshot)
-                .where(RequirementSnapshot.id == line.snapshot.id)
-                .options(selectinload(RequirementSnapshot.details))
-            ).first()
-            if snap:
-                details.extend(snap.details)
+        # only successful calculated lines expose snapshot results
+        if line.status != "success" or not line.snapshot:
+            continue
+        snap = db.scalars(
+            select(RequirementSnapshot)
+            .where(RequirementSnapshot.id == line.snapshot.id)
+            .options(selectinload(RequirementSnapshot.details))
+        ).first()
+        if snap:
+            details.extend(snap.details)
     return details
 
 
@@ -250,7 +266,7 @@ def order_summary(
     order = _load_order(db, order_id)
     agg: dict[str, RequirementSummaryOut] = {}
     for line in order.lines:
-        if not line.snapshot:
+        if line.status != "success" or not line.snapshot:
             continue
         snap = db.scalars(
             select(RequirementSnapshot)
