@@ -8,35 +8,49 @@
 - 前端：React (Vite)
 - 公式：Excel 风格白名单引擎（见 PRD §7）
 
-## 快速启动
+## 一键部署（本机 + 局域网）
 
-### 1. 后端
+**可以。** 用一键脚本把前端打进后端，监听 `0.0.0.0:8000`，同一局域网用 `http://你的电脑IP:8000` 访问。
 
-```bash
-cd backend
-python3 -m pip install -r requirements.txt
-PYTHONPATH=. python3 -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+### Windows
+
+双击或在项目根目录执行：
+
+```bat
+start.bat
 ```
 
-启动时会自动建库并写入种子数据。
-
-### 2. 前端
+### macOS / Linux
 
 ```bash
-cd frontend
-npm install
-npm run dev
+chmod +x start.sh
+./start.sh
 ```
 
-浏览器打开 http://127.0.0.1:5173
+然后：
+
+1. 本机打开：http://127.0.0.1:8000  
+2. 查本机 IP（Windows: `ipconfig`，Mac/Linux: `ifconfig` / `ip a`）  
+3. 同事浏览器访问：`http://192.168.x.x:8000`  
+4. 如无法访问：放行防火墙 TCP 8000 端口  
+
+> 开发调试仍可用：后端 8000 + `frontend` 里 `npm run dev`（5173）。
 
 ### 默认账号
 
 | 用户 | 密码 | 角色 |
 |------|------|------|
-| admin | admin123 | 主数据维护 |
+| admin | admin123 | 主数据维护（物料/BOM/参数化/导入） |
 | clerk | clerk123 | 接单确认 |
 | viewer | viewer123 | 只读 |
+
+### 主数据后续维护
+
+已支持（`admin` 登录）：
+
+- **物料**：页面新增 / 编辑 / 删除；也可 Excel 整库导入  
+- **BOM**：页面新建/打开编辑；可切换 **标准 / 参数化**；参数化可维护用量公式与启用条件；支持加行/删行、公式试算  
+- **导入**：物料页上传「基本物料+BOM单」xlsx（会覆盖物料/BOM/订单，请谨慎）
 
 ## 种子样例
 

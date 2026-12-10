@@ -78,23 +78,55 @@ function RequireAuth({ children }) {
 }
 
 function MaterialsPage() {
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data'
   const [rows, setRows] = useState([])
   const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
   const [q, setQ] = useState('')
-  const [form, setForm] = useState({
-    code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '',
-  })
+  const [editingId, setEditingId] = useState(null)
+  const [importFile, setImportFile] = useState(null)
+  const empty = { code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '', spec: '', status: 'active', is_purchasable: true }
+  const [form, setForm] = useState(empty)
   async function load(keyword = q) {
     setRows(await api.materials.list(keyword, 100))
   }
   useEffect(() => { load().catch((e) => setError(e.message)) }, [])
-  async function create(e) {
+  async function save(e) {
     e.preventDefault()
+    setError(''); setMsg('')
     try {
-      await api.materials.create(form)
-      setForm({ code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '' })
+      if (editingId) await api.materials.update(editingId, form)
+      else await api.materials.create(form)
+      setForm(empty); setEditingId(null)
+      setMsg(editingId ? '已更新物料' : '已新增物料')
       await load()
     } catch (err) { setError(err.message) }
+  }
+  function editRow(r) {
+    setEditingId(r.id)
+    setForm({
+      code: r.code, name: r.name, unit: r.unit, material_type: r.material_type,
+      include_in_summary: r.include_in_summary, remark: r.remark || '', spec: r.spec || '',
+      status: r.status || 'active', is_purchasable: r.is_purchasable !== false,
+    })
+  }
+  async function removeRow(id) {
+    if (!window.confirm('确认删除该物料？')) return
+    try {
+      await api.materials.remove(id)
+      await load()
+    } catch (err) { setError(err.message) }
+  }
+  async function doImport(e) {
+    e.preventDefault()
+    if (!importFile) return
+    setError(''); setMsg('导入中，大文件可能需要几分钟…')
+    try {
+      const res = await api.master.importXlsx(importFile, true)
+      setMsg(`导入完成：${JSON.stringify(res.stats)}`)
+      await load()
+    } catch (err) { setError(err.message); setMsg('') }
   }
   return (
     <div>
@@ -104,34 +136,58 @@ function MaterialsPage() {
           <label>搜索<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="物料号/名称" /></label>
           <button type="submit" className="secondary">查询</button>
         </form>
-        <form className="row" onSubmit={create}>
-          <label>物料号<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required /></label>
-          <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
-          <label>单位<input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
-          <label>类型
-            <select value={form.material_type} onChange={(e) => setForm({ ...form, material_type: e.target.value })}>
-              <option value="finished">成品</option>
-              <option value="semi">半成品</option>
-              <option value="raw">原材料</option>
-              <option value="phantom">虚拟件</option>
-            </select>
-          </label>
-          <label>半成品参与汇总
-            <select value={String(form.include_in_summary)} onChange={(e) => setForm({ ...form, include_in_summary: e.target.value === 'true' })}>
-              <option value="false">否</option>
-              <option value="true">是</option>
-            </select>
-          </label>
-          <button type="submit">新增</button>
-        </form>
+        {canEdit && (
+          <>
+            <h3>{editingId ? `编辑 #${editingId}` : '新增/编辑物料'}</h3>
+            <form className="row" onSubmit={save}>
+              <label>物料号<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required disabled={!!editingId} /></label>
+              <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+              <label>规格<input value={form.spec} onChange={(e) => setForm({ ...form, spec: e.target.value })} /></label>
+              <label>单位<input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
+              <label>类型
+                <select value={form.material_type} onChange={(e) => setForm({ ...form, material_type: e.target.value })}>
+                  <option value="finished">成品</option>
+                  <option value="semi">半成品</option>
+                  <option value="raw">原材料</option>
+                  <option value="phantom">虚拟件</option>
+                </select>
+              </label>
+              <label>参与汇总
+                <select value={String(form.include_in_summary)} onChange={(e) => setForm({ ...form, include_in_summary: e.target.value === 'true' })}>
+                  <option value="false">否</option>
+                  <option value="true">是</option>
+                </select>
+              </label>
+              <button type="submit">{editingId ? '保存修改' : '新增'}</button>
+              {editingId && <button type="button" className="secondary" onClick={() => { setEditingId(null); setForm(empty) }}>取消</button>}
+            </form>
+            <h3>Excel 整库导入（基本物料+BOM单）</h3>
+            <p className="muted">会覆盖现有物料/BOM/订单数据。导入后可在 BOM 页把需要的版本改成参数化并维护公式。</p>
+            <form className="row" onSubmit={doImport}>
+              <label>xlsx 文件<input type="file" accept=".xlsx,.xlsm" onChange={(e) => setImportFile(e.target.files?.[0] || null)} /></label>
+              <button type="submit">导入主数据</button>
+            </form>
+          </>
+        )}
+        {msg && <p className="ok">{msg}</p>}
         {error && <p className="error">{error}</p>}
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>物料号</th><th>名称</th><th>类型</th><th>单位</th><th>汇总</th></tr></thead>
+          <thead><tr><th>物料号</th><th>名称</th><th>类型</th><th>单位</th><th>汇总</th><th></th></tr></thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.id}><td>{r.code}</td><td>{r.name}</td><td>{r.material_type}</td><td>{r.unit}</td><td>{r.include_in_summary ? 'Y' : ''}</td></tr>
+              <tr key={r.id}>
+                <td>{r.code}</td><td>{r.name}</td><td>{r.material_type}</td><td>{r.unit}</td><td>{r.include_in_summary ? 'Y' : ''}</td>
+                <td>
+                  {canEdit && (
+                    <>
+                      <button type="button" className="secondary" onClick={() => editRow(r)}>编辑</button>{' '}
+                      <button type="button" className="danger" onClick={() => removeRow(r.id)}>删除</button>
+                    </>
+                  )}
+                </td>
+              </tr>
             ))}
           </tbody>
         </table>
@@ -179,99 +235,174 @@ function ParamsPage() {
   )
 }
 
+function emptyBomLine(lineNo = 10) {
+  return { line_no: lineNo, child_material_id: '', child_code: '', qty_type: 'fixed', qty_fixed: 1, qty_formula: '', enable_formula: '', remark: '' }
+}
+
 function BomsPage() {
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data'
   const [rows, setRows] = useState([])
-  const [selected, setSelected] = useState(null)
   const [materials, setMaterials] = useState([])
   const [error, setError] = useState('')
-  const [q, setQ] = useState('HL34073B')
-  const [form, setForm] = useState({
-    parent_material_id: '',
-    is_parametric: false,
-    version: 'V1',
-    status: 'active',
-    is_default: true,
-    child_material_id: '',
-    qty_type: 'fixed',
-    qty_fixed: 1,
-    qty_formula: '',
-    enable_formula: '',
+  const [msg, setMsg] = useState('')
+  const [q, setQ] = useState('')
+  const [childQ, setChildQ] = useState('')
+  const [editingId, setEditingId] = useState(null)
+  const [header, setHeader] = useState({
+    parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'active', is_default: true, remark: '',
   })
+  const [lines, setLines] = useState([emptyBomLine(10)])
+  const [trialFormula, setTrialFormula] = useState('长度*宽度')
+  const [trialParams, setTrialParams] = useState('长度:2 | 宽度:3')
+  const [trialResult, setTrialResult] = useState('')
+
   async function load(keyword = q) {
     setRows(await api.boms.list(keyword, 50, false))
-    setMaterials(await api.materials.list(keyword, 50))
-    setSelected(null)
+    if (keyword) setMaterials(await api.materials.list(keyword, 50))
   }
   useEffect(() => { load().catch((e) => setError(e.message)) }, [])
+
+  async function searchChildren() {
+    setMaterials(await api.materials.list(childQ || q, 50))
+  }
+
   async function openBom(id) {
+    setError(''); setMsg('')
+    const b = await api.boms.get(id)
+    setEditingId(b.id)
+    setHeader({
+      parent_material_id: String(b.parent_material_id),
+      parent_code: b.parent_material_code,
+      is_parametric: b.is_parametric,
+      version: b.version,
+      status: b.status,
+      is_default: b.is_default,
+      remark: b.remark || '',
+    })
+    setLines(
+      b.lines.length
+        ? b.lines.map((l) => ({
+            line_no: l.line_no,
+            child_material_id: String(l.child_material_id),
+            child_code: l.child_material_code,
+            qty_type: l.qty_type,
+            qty_fixed: l.qty_fixed,
+            qty_formula: l.qty_formula || '',
+            enable_formula: l.enable_formula || '',
+            remark: l.remark || '',
+          }))
+        : [emptyBomLine(10)],
+    )
+    const codes = b.lines.map((l) => l.child_material_code).filter(Boolean)
+    if (codes[0]) setMaterials(await api.materials.list(codes[0], 50))
+  }
+
+  function newBom() {
+    setEditingId(null)
+    setHeader({ parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'active', is_default: true, remark: '' })
+    setLines([emptyBomLine(10)])
+  }
+
+  async function resolveParent() {
+    const list = await api.materials.list(header.parent_code, 20)
+    setMaterials(list)
+    const hit = list.find((m) => m.code === header.parent_code)
+    if (!hit) throw new Error(`找不到母件物料号: ${header.parent_code}`)
+    return hit
+  }
+
+  async function resolveChildId(line) {
+    if (line.child_material_id) return Number(line.child_material_id)
+    if (!line.child_code) throw new Error('子件物料号不能为空')
+    const list = await api.materials.list(line.child_code, 20)
+    const hit = list.find((m) => m.code === line.child_code)
+    if (!hit) throw new Error(`找不到子件: ${line.child_code}`)
+    return hit.id
+  }
+
+  async function save(e) {
+    e.preventDefault()
+    if (!canEdit) return
+    setError(''); setMsg('')
     try {
-      setSelected(await api.boms.get(id))
+      const parent = await resolveParent()
+      const payloadLines = []
+      for (const line of lines) {
+        const childId = await resolveChildId(line)
+        payloadLines.push({
+          line_no: Number(line.line_no) || 10,
+          child_material_id: childId,
+          qty_type: header.is_parametric ? line.qty_type : 'fixed',
+          qty_fixed: Number(line.qty_fixed) || 0,
+          qty_formula: header.is_parametric ? (line.qty_formula || '') : '',
+          enable_formula: header.is_parametric ? (line.enable_formula || '') : '',
+          remark: line.remark || '',
+        })
+      }
+      const payload = {
+        parent_material_id: parent.id,
+        is_parametric: header.is_parametric,
+        version: header.version,
+        status: header.status,
+        is_default: header.is_default,
+        remark: header.remark,
+        lines: payloadLines,
+      }
+      if (editingId) await api.boms.update(editingId, payload)
+      else {
+        const created = await api.boms.create(payload)
+        setEditingId(created.id)
+      }
+      setMsg('BOM 已保存')
+      await load(header.parent_code || q)
     } catch (err) { setError(err.message) }
   }
-  async function create(e) {
-    e.preventDefault()
+
+  async function removeBom(id) {
+    if (!window.confirm('确认删除该 BOM？')) return
     try {
-      await api.boms.create({
-        parent_material_id: Number(form.parent_material_id),
-        is_parametric: form.is_parametric,
-        version: form.version,
-        status: form.status,
-        is_default: form.is_default,
-        lines: [
-          {
-            line_no: 10,
-            child_material_id: Number(form.child_material_id),
-            qty_type: form.qty_type,
-            qty_fixed: Number(form.qty_fixed),
-            qty_formula: form.qty_formula,
-            enable_formula: form.enable_formula,
-          },
-        ],
-      })
+      await api.boms.remove(id)
+      if (editingId === id) newBom()
       await load()
     } catch (err) { setError(err.message) }
   }
+
+  async function runTrial(e) {
+    e.preventDefault()
+    setTrialResult('')
+    try {
+      const parsed = {}
+      trialParams.split('|').forEach((part) => {
+        const p = part.trim()
+        if (!p) return
+        const sep = p.includes('：') ? '：' : ':'
+        const [k, ...rest] = p.split(sep)
+        parsed[k.trim()] = rest.join(sep).trim()
+      })
+      const res = await api.boms.trial(trialFormula, parsed)
+      setTrialResult(`结果=${res.value}；作为启用条件=${res.truthy_as_enable}`)
+    } catch (err) { setTrialResult(`失败: ${err.message}`) }
+  }
+
+  function updateLine(idx, patch) {
+    setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, ...patch } : l)))
+  }
+
   return (
     <div>
       <div className="card">
-        <h2>BOM 维护</h2>
+        <h2>BOM 维护（标准 / 参数化）</h2>
         <form className="row" onSubmit={(e) => { e.preventDefault(); load().catch((err) => setError(err.message)) }}>
-          <label>搜索母件/版本<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="如 HL34073B / BOM000009" /></label>
+          <label>搜索母件/版本<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="如 HL34073B" /></label>
           <button type="submit" className="secondary">查询</button>
+          {canEdit && <button type="button" onClick={newBom}>新建 BOM</button>}
         </form>
-        <p className="muted">已导入正式标准 BOM；下方可快速新增单行 BOM。</p>
-        <form className="row" onSubmit={create}>
-          <label>母件
-            <select value={form.parent_material_id} onChange={(e) => setForm({ ...form, parent_material_id: e.target.value })} required>
-              <option value="">选择</option>
-              {materials.map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
-            </select>
-          </label>
-          <label>参数化
-            <select value={String(form.is_parametric)} onChange={(e) => setForm({ ...form, is_parametric: e.target.value === 'true' })}>
-              <option value="false">标准</option>
-              <option value="true">参数化</option>
-            </select>
-          </label>
-          <label>子件
-            <select value={form.child_material_id} onChange={(e) => setForm({ ...form, child_material_id: e.target.value })} required>
-              <option value="">选择</option>
-              {materials.map((m) => <option key={m.id} value={m.id}>{m.code} {m.name}</option>)}
-            </select>
-          </label>
-          <label>用量类型
-            <select value={form.qty_type} onChange={(e) => setForm({ ...form, qty_type: e.target.value })}>
-              <option value="fixed">固定</option>
-              <option value="formula">公式</option>
-            </select>
-          </label>
-          <label>固定用量<input type="number" step="any" value={form.qty_fixed} onChange={(e) => setForm({ ...form, qty_fixed: e.target.value })} /></label>
-          <label>用量公式<input value={form.qty_formula} onChange={(e) => setForm({ ...form, qty_formula: e.target.value })} /></label>
-          <label>启用条件<input value={form.enable_formula} onChange={(e) => setForm({ ...form, enable_formula: e.target.value })} /></label>
-          <button type="submit">创建 BOM</button>
-        </form>
+        <p className="muted">标准 BOM 只能填固定用量；参数化 BOM 可维护用量公式与启用条件。</p>
         {error && <p className="error">{error}</p>}
+        {msg && <p className="ok">{msg}</p>}
       </div>
+
       <div className="card">
         <table>
           <thead><tr><th>母件</th><th>版本</th><th>类型</th><th>状态</th><th>默认</th><th></th></tr></thead>
@@ -283,32 +414,94 @@ function BomsPage() {
                 <td>{b.is_parametric ? '参数化' : '标准'}</td>
                 <td>{b.status}</td>
                 <td>{b.is_default ? 'Y' : ''}</td>
-                <td><button type="button" className="secondary" onClick={() => openBom(b.id)}>查看行</button></td>
+                <td>
+                  <button type="button" className="secondary" onClick={() => openBom(b.id).catch((e) => setError(e.message))}>打开</button>{' '}
+                  {canEdit && <button type="button" className="danger" onClick={() => removeBom(b.id)}>删除</button>}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
-        {selected && (
-          <div style={{ marginTop: 16 }}>
-            <strong>{selected.parent_material_code}</strong> · {selected.version} · 共 {selected.lines.length} 行
+      </div>
+
+      {canEdit && (
+        <div className="card">
+          <h3>{editingId ? `编辑 BOM #${editingId}` : '新建 BOM'}</h3>
+          <form onSubmit={save}>
+            <div className="row">
+              <label>母件物料号<input value={header.parent_code} onChange={(e) => setHeader({ ...header, parent_code: e.target.value })} required /></label>
+              <label>版本<input value={header.version} onChange={(e) => setHeader({ ...header, version: e.target.value })} required /></label>
+              <label>类型
+                <select value={String(header.is_parametric)} onChange={(e) => setHeader({ ...header, is_parametric: e.target.value === 'true' })}>
+                  <option value="false">标准</option>
+                  <option value="true">参数化</option>
+                </select>
+              </label>
+              <label>状态
+                <select value={header.status} onChange={(e) => setHeader({ ...header, status: e.target.value })}>
+                  <option value="active">生效</option>
+                  <option value="draft">草稿</option>
+                  <option value="inactive">停用</option>
+                </select>
+              </label>
+              <label>默认
+                <select value={String(header.is_default)} onChange={(e) => setHeader({ ...header, is_default: e.target.value === 'true' })}>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </label>
+              <label>备注<input value={header.remark} onChange={(e) => setHeader({ ...header, remark: e.target.value })} /></label>
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <label>子件搜索<input value={childQ} onChange={(e) => setChildQ(e.target.value)} /></label>
+              <button type="button" className="secondary" onClick={() => searchChildren().catch((e) => setError(e.message))}>刷新子件候选</button>
+              <button type="button" className="secondary" onClick={() => setLines((prev) => [...prev, emptyBomLine((prev.length + 1) * 10)])}>加行</button>
+            </div>
             <table>
-              <thead><tr><th>行</th><th>子件</th><th>类型</th><th>用量</th><th>公式</th><th>条件</th></tr></thead>
+              <thead>
+                <tr>
+                  <th>行号</th><th>子件物料号</th><th>候选</th><th>用量类型</th><th>固定用量</th><th>用量公式</th><th>启用条件</th><th></th>
+                </tr>
+              </thead>
               <tbody>
-                {selected.lines.map((l) => (
-                  <tr key={l.id}>
-                    <td>{l.line_no}</td>
-                    <td>{l.child_material_code} {l.child_material_name}</td>
-                    <td>{l.qty_type}</td>
-                    <td>{l.qty_fixed}</td>
-                    <td>{l.qty_formula}</td>
-                    <td>{l.enable_formula}</td>
+                {lines.map((line, idx) => (
+                  <tr key={idx}>
+                    <td><input style={{ minWidth: 60 }} value={line.line_no} onChange={(e) => updateLine(idx, { line_no: e.target.value })} /></td>
+                    <td><input value={line.child_code} onChange={(e) => updateLine(idx, { child_code: e.target.value, child_material_id: '' })} /></td>
+                    <td>
+                      <select value={line.child_material_id} onChange={(e) => {
+                        const m = materials.find((x) => String(x.id) === e.target.value)
+                        updateLine(idx, { child_material_id: e.target.value, child_code: m?.code || line.child_code })
+                      }}>
+                        <option value="">候选</option>
+                        {materials.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}
+                      </select>
+                    </td>
+                    <td>
+                      <select value={line.qty_type} disabled={!header.is_parametric} onChange={(e) => updateLine(idx, { qty_type: e.target.value })}>
+                        <option value="fixed">固定</option>
+                        <option value="formula">公式</option>
+                      </select>
+                    </td>
+                    <td><input style={{ minWidth: 80 }} type="number" step="any" value={line.qty_fixed} onChange={(e) => updateLine(idx, { qty_fixed: e.target.value })} /></td>
+                    <td><input style={{ minWidth: 160 }} disabled={!header.is_parametric} value={line.qty_formula} onChange={(e) => updateLine(idx, { qty_formula: e.target.value, qty_type: 'formula' })} /></td>
+                    <td><input style={{ minWidth: 160 }} disabled={!header.is_parametric} value={line.enable_formula} onChange={(e) => updateLine(idx, { enable_formula: e.target.value })} /></td>
+                    <td><button type="button" className="danger" onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}>删</button></td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        )}
-      </div>
+            <p style={{ marginTop: 12 }}><button type="submit">保存 BOM</button></p>
+          </form>
+          <h3>公式试算</h3>
+          <form className="row" onSubmit={runTrial}>
+            <label>公式<input value={trialFormula} onChange={(e) => setTrialFormula(e.target.value)} /></label>
+            <label>参数<input style={{ minWidth: 260 }} value={trialParams} onChange={(e) => setTrialParams(e.target.value)} /></label>
+            <button type="submit" className="secondary">试算</button>
+          </form>
+          {trialResult && <p className="muted">{trialResult}</p>}
+        </div>
+      )}
     </div>
   )
 }
@@ -365,7 +558,7 @@ function OrdersPage() {
   const [templateId, setTemplateId] = useState('')
   const [templates, setTemplates] = useState([])
   const [manual, setManual] = useState({
-    material_code: 'FG-STD-001', quantity: 1, param_raw: '', customer_order_no: 'PO-DEMO',
+    material_code: 'HL34073B', quantity: 1, param_raw: '', customer_order_no: 'PO-DEMO',
   })
   async function load() {
     setRows(await api.orders.list())

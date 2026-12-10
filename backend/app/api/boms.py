@@ -159,6 +159,17 @@ def _clear_default(db: DbDep, parent_material_id: int, except_id: int | None = N
         r.is_default = False
 
 
+@router.delete("/{bom_id}")
+def delete_bom(bom_id: int, db: DbDep, user: User = Depends(require_roles(ROLE_MASTER))):
+    h = db.get(BomHeader, bom_id)
+    if not h:
+        raise HTTPException(404, "BOM 不存在")
+    db.delete(h)
+    db.add(AuditLog(actor=user.username, action="delete", entity_type="bom", entity_id=str(bom_id)))
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/trial")
 def trial_formula(payload: FormulaTrialIn, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK))):
     try:

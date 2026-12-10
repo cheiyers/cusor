@@ -62,6 +62,7 @@ export const api = {
     list: (q = '', limit = 100) => request(`/materials?limit=${limit}&q=${encodeURIComponent(q || '')}`),
     create: (data) => request('/materials', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    remove: (id) => request(`/materials/${id}`, { method: 'DELETE' }),
   },
   params: {
     list: () => request('/params'),
@@ -72,6 +73,16 @@ export const api = {
       request(`/boms?limit=${limit}&include_lines=${includeLines}&q=${encodeURIComponent(q || '')}`),
     get: (id) => request(`/boms/${id}`),
     create: (data) => request('/boms', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/boms/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    remove: (id) => request(`/boms/${id}`, { method: 'DELETE' }),
+    trial: (formula, params) => request('/boms/trial', { method: 'POST', body: JSON.stringify({ formula, params }) }),
+  },
+  master: {
+    importXlsx: async (file, replace = true) => {
+      const fd = new FormData()
+      fd.append('file', file)
+      return request(`/master/import-xlsx?replace=${replace}`, { method: 'POST', body: fd })
+    },
   },
   customers: {
     list: () => request('/customers'),
