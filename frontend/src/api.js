@@ -1,0 +1,98 @@
+const TOKEN_KEY = 'bom_token'
+
+export function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || ''
+}
+
+export function setAuth(token, profile) {
+  localStorage.setItem(TOKEN_KEY, token)
+  localStorage.setItem('bom_profile', JSON.stringify(profile || {}))
+}
+
+export function clearAuth() {
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem('bom_profile')
+}
+
+export function getProfile() {
+  try {
+    return JSON.parse(localStorage.getItem('bom_profile') || '{}')
+  } catch {
+    return {}
+  }
+}
+
+async function request(path, options = {}) {
+  const headers = { ...(options.headers || {}) }
+  if (!(options.body instanceof FormData)) {
+    headers['Content-Type'] = headers['Content-Type'] || 'application/json'
+  }
+  const token = getToken()
+  if (token) headers.Authorization = `Bearer ${token}`
+  const res = await fetch(`/api${path}`, { ...options, headers })
+  if (!res.ok) {
+    let detail = await res.text()
+    try {
+      const j = JSON.parse(detail)
+      detail = j.detail?.message || j.detail || detail
+      if (typeof detail === 'object') detail = JSON.stringify(detail)
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail || res.statusText)
+  }
+  if (res.status === 204) return null
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) return res.json()
+  return res.blob()
+}
+
+export const api = {
+  login: async (username, password) => {
+    const body = new URLSearchParams({ username, password })
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    })
+    if (!res.ok) throw new Error('登录失败')
+    return res.json()
+  },
+  materials: {
+    list: () => request('/materials'),
+    create: (data) => request('/materials', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  },
+  params: {
+    list: () => request('/params'),
+    create: (data) => request('/params', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  boms: {
+    list: () => request('/boms'),
+    create: (data) => request('/boms', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  customers: {
+    list: () => request('/customers'),
+    create: (data) => request('/customers', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  templates: {
+    list: () => request('/import-templates'),
+    create: (data) => request('/import-templates', { method: 'POST', body: JSON.stringify(data) }),
+  },
+  orders: {
+    list: () => request('/orders'),
+    get: (id) => request(`/orders/${id}`),
+    create: (data) => request('/orders', { method: 'POST', body: JSON.stringify(data) }),
+    confirm: (id, line_ids) =>
+      request(`/orders/${id}/confirm`, { method: 'POST', body: JSON.stringify({ line_ids }) }),
+    details: (id) => request(`/orders/${id}/details`),
+    summary: (id, includeSemi = false) => request(`/orders/${id}/summary?include_semi=${includeSemi}`),
+    importFile: async (file, mode = 'standard', templateId = null) => {
+      const fd = new FormData()
+      fd.append('file', file)
+      fd.append('mode', mode)
+      if (templateId) fd.append('template_id', templateId)
+      return request('/orders/import', { method: 'POST', body: fd })
+    },
+  },
+}
