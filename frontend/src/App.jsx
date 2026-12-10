@@ -80,11 +80,12 @@ function RequireAuth({ children }) {
 function MaterialsPage() {
   const [rows, setRows] = useState([])
   const [error, setError] = useState('')
+  const [q, setQ] = useState('')
   const [form, setForm] = useState({
     code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '',
   })
-  async function load() {
-    setRows(await api.materials.list())
+  async function load(keyword = q) {
+    setRows(await api.materials.list(keyword, 100))
   }
   useEffect(() => { load().catch((e) => setError(e.message)) }, [])
   async function create(e) {
@@ -99,6 +100,10 @@ function MaterialsPage() {
     <div>
       <div className="card">
         <h2>物料主数据</h2>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); load().catch((err) => setError(err.message)) }}>
+          <label>搜索<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="物料号/名称" /></label>
+          <button type="submit" className="secondary">查询</button>
+        </form>
         <form className="row" onSubmit={create}>
           <label>物料号<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required /></label>
           <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
@@ -176,8 +181,10 @@ function ParamsPage() {
 
 function BomsPage() {
   const [rows, setRows] = useState([])
+  const [selected, setSelected] = useState(null)
   const [materials, setMaterials] = useState([])
   const [error, setError] = useState('')
+  const [q, setQ] = useState('HL34073B')
   const [form, setForm] = useState({
     parent_material_id: '',
     is_parametric: false,
@@ -190,11 +197,17 @@ function BomsPage() {
     qty_formula: '',
     enable_formula: '',
   })
-  async function load() {
-    setRows(await api.boms.list())
-    setMaterials(await api.materials.list())
+  async function load(keyword = q) {
+    setRows(await api.boms.list(keyword, 50, false))
+    setMaterials(await api.materials.list(keyword, 50))
+    setSelected(null)
   }
   useEffect(() => { load().catch((e) => setError(e.message)) }, [])
+  async function openBom(id) {
+    try {
+      setSelected(await api.boms.get(id))
+    } catch (err) { setError(err.message) }
+  }
   async function create(e) {
     e.preventDefault()
     try {
@@ -221,8 +234,12 @@ function BomsPage() {
   return (
     <div>
       <div className="card">
-        <h2>BOM 维护（快速新增单行）</h2>
-        <p className="muted">复杂多层可用多次新增，或直接用种子数据 FG-STD-001 / FG-PAR-001。</p>
+        <h2>BOM 维护</h2>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); load().catch((err) => setError(err.message)) }}>
+          <label>搜索母件/版本<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="如 HL34073B / BOM000009" /></label>
+          <button type="submit" className="secondary">查询</button>
+        </form>
+        <p className="muted">已导入正式标准 BOM；下方可快速新增单行 BOM。</p>
         <form className="row" onSubmit={create}>
           <label>母件
             <select value={form.parent_material_id} onChange={(e) => setForm({ ...form, parent_material_id: e.target.value })} required>
@@ -256,16 +273,31 @@ function BomsPage() {
         {error && <p className="error">{error}</p>}
       </div>
       <div className="card">
-        {rows.map((b) => (
-          <div key={b.id} style={{ marginBottom: 16 }}>
-            <strong>{b.parent_material_code}</strong> · {b.is_parametric ? '参数化' : '标准'} · {b.version} · {b.status} {b.is_default ? '(默认)' : ''}
+        <table>
+          <thead><tr><th>母件</th><th>版本</th><th>类型</th><th>状态</th><th>默认</th><th></th></tr></thead>
+          <tbody>
+            {rows.map((b) => (
+              <tr key={b.id}>
+                <td>{b.parent_material_code}</td>
+                <td>{b.version}</td>
+                <td>{b.is_parametric ? '参数化' : '标准'}</td>
+                <td>{b.status}</td>
+                <td>{b.is_default ? 'Y' : ''}</td>
+                <td><button type="button" className="secondary" onClick={() => openBom(b.id)}>查看行</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {selected && (
+          <div style={{ marginTop: 16 }}>
+            <strong>{selected.parent_material_code}</strong> · {selected.version} · 共 {selected.lines.length} 行
             <table>
               <thead><tr><th>行</th><th>子件</th><th>类型</th><th>用量</th><th>公式</th><th>条件</th></tr></thead>
               <tbody>
-                {b.lines.map((l) => (
+                {selected.lines.map((l) => (
                   <tr key={l.id}>
                     <td>{l.line_no}</td>
-                    <td>{l.child_material_code}</td>
+                    <td>{l.child_material_code} {l.child_material_name}</td>
                     <td>{l.qty_type}</td>
                     <td>{l.qty_fixed}</td>
                     <td>{l.qty_formula}</td>
@@ -275,7 +307,7 @@ function BomsPage() {
               </tbody>
             </table>
           </div>
-        ))}
+        )}
       </div>
     </div>
   )

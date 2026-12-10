@@ -108,8 +108,9 @@ def explode_material(
 
     bom = get_default_active_bom(db, material.id)
     if bom is None:
-        # PRD: 原材料/采购叶子无 BOM 则停止；成品/半成品/虚拟件无 BOM 则失败
-        if material.material_type in {"finished", "semi", "phantom"}:
+        # 顶层订单行若为制成件/半成品/虚拟件则必须有 BOM；
+        # 下层子件无 BOM 时按叶子件停止（真实主数据中常见“自制件无下级结构”）。
+        if level == 0 and material.material_type in {"finished", "semi", "phantom"}:
             raise ExplosionError("BOM_NOT_FOUND", f"物料 {material.code} 无生效默认 BOM")
         return ExplosionResult(success=True, details=details, params=params)
 
@@ -192,8 +193,8 @@ def explode_material(
         )
 
         # Recurse if child has structure or is not a pure raw leaf
-        if child.material_type != "raw":
-            # 非原材料继续尝试展开；无 BOM 时由递归内规则失败或停止
+        # 仅当子件存在生效默认 BOM 时继续向下展开
+        if get_default_active_bom(db, child.id) is not None:
             sub = explode_material(
                 db,
                 child,

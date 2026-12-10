@@ -50,6 +50,18 @@ npm run dev
 长度：10 | 宽度：2 | 密度：0.5 | 材质：不锈钢
 ```
 
+## 从金蝶导出 Excel 导入主数据
+
+将「基本物料」+「BOM单」导入为**标准 BOM**（`is_parametric=false`）：
+
+```bash
+cd backend
+# 先停掉占用 sqlite 的 API 进程，再执行：
+PYTHONPATH=. python3 scripts/import_material_bom_xlsx.py /path/to/物料基本属性&BOM.xlsx
+```
+
+导入结果（当前环境已导入）：物料约 18552，BOM 头 6453（默认头 6245），BOM 行 104637。
+
 ## 测试
 
 ```bash

@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_, select
 
 from app.api.deps import DbDep
 from app.models import User, AuditLog, Material
@@ -10,8 +10,19 @@ router = APIRouter(prefix="/materials", tags=["materials"])
 
 
 @router.get("", response_model=list[MaterialOut])
-def list_materials(db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER))):
-    return list(db.scalars(select(Material).order_by(Material.code)).all())
+def list_materials(
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
+    q: str | None = Query(None, description="按物料号/名称模糊搜索"),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    stmt = select(Material).order_by(Material.code)
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(Material.code.like(like), Material.name.like(like)))
+    stmt = stmt.offset(offset).limit(limit)
+    return list(db.scalars(stmt).all())
 
 
 @router.post("", response_model=MaterialOut)

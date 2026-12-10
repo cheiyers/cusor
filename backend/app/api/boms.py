@@ -1,5 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import DbDep
@@ -12,18 +12,10 @@ from app.services.formula_engine import evaluate_enable_condition, evaluate_form
 router = APIRouter(prefix="/boms", tags=["boms"])
 
 
-def _to_out(h: BomHeader) -> BomHeaderOut:
-    return BomHeaderOut(
-        id=h.id,
-        parent_material_id=h.parent_material_id,
-        parent_material_code=h.parent_material.code if h.parent_material else "",
-        is_parametric=h.is_parametric,
-        version=h.version,
-        effective_date=h.effective_date,
-        status=h.status,
-        is_default=h.is_default,
-        remark=h.remark,
-        lines=[
+def _to_out(h: BomHeader, *, with_lines: bool = True) -> BomHeaderOut:
+    lines: list[BomLineOut] = []
+    if with_lines:
+        lines = [
             BomLineOut(
                 id=l.id,
                 line_no=l.line_no,
@@ -37,7 +29,18 @@ def _to_out(h: BomHeader) -> BomHeaderOut:
                 child_material_name=l.child_material.name if l.child_material else "",
             )
             for l in h.lines
-        ],
+        ]
+    return BomHeaderOut(
+        id=h.id,
+        parent_material_id=h.parent_material_id,
+        parent_material_code=h.parent_material.code if h.parent_material else "",
+        is_parametric=h.is_parametric,
+        version=h.version,
+        effective_date=h.effective_date,
+        status=h.status,
+        is_default=h.is_default,
+        remark=h.remark,
+        lines=lines,
     )
 
 
@@ -59,14 +62,25 @@ def _validate_header_payload(payload: BomHeaderIn) -> None:
 
 
 @router.get("", response_model=list[BomHeaderOut])
-def list_boms(db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER))):
-    rows = db.scalars(
-        select(BomHeader).options(
-            selectinload(BomHeader.parent_material),
-            selectinload(BomHeader.lines).selectinload(BomLine.child_material),
+def list_boms(
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
+    q: str | None = Query(None, description="按母件物料号/名称/版本模糊搜索"),
+    include_lines: bool = Query(False, description="是否返回BOM行，默认否以提升性能"),
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    stmt = select(BomHeader).options(selectinload(BomHeader.parent_material)).order_by(BomHeader.id)
+    if include_lines:
+        stmt = stmt.options(selectinload(BomHeader.lines).selectinload(BomLine.child_material))
+    if q:
+        like = f"%{q.strip()}%"
+        stmt = (
+            stmt.join(Material, Material.id == BomHeader.parent_material_id)
+            .where(or_(Material.code.like(like), Material.name.like(like), BomHeader.version.like(like)))
         )
-    ).all()
-    return [_to_out(h) for h in rows]
+    rows = db.scalars(stmt.offset(offset).limit(limit)).unique().all()
+    return [_to_out(h, with_lines=include_lines) for h in rows]
 
 
 @router.get("/{bom_id}", response_model=BomHeaderOut)

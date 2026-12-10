@@ -59,7 +59,7 @@ export const api = {
     return res.json()
   },
   materials: {
-    list: () => request('/materials'),
+    list: (q = '', limit = 100) => request(`/materials?limit=${limit}&q=${encodeURIComponent(q || '')}`),
     create: (data) => request('/materials', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   },
@@ -68,7 +68,9 @@ export const api = {
     create: (data) => request('/params', { method: 'POST', body: JSON.stringify(data) }),
   },
   boms: {
-    list: () => request('/boms'),
+    list: (q = '', limit = 50, includeLines = false) =>
+      request(`/boms?limit=${limit}&include_lines=${includeLines}&q=${encodeURIComponent(q || '')}`),
+    get: (id) => request(`/boms/${id}`),
     create: (data) => request('/boms', { method: 'POST', body: JSON.stringify(data) }),
   },
   customers: {
