@@ -9,8 +9,8 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 12
     database_url: str = f"sqlite:///{Path(__file__).resolve().parent.parent / 'data' / 'app.db'}"
     max_bom_depth: int = 8
-    max_confirm_lines: int = 500
-    max_upload_mb: int = 5
+    max_confirm_lines: int = 5000
+    max_upload_mb: int = 20
     formula_timeout_ms: int = 2000
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 

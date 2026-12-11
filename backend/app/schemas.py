@@ -172,9 +172,13 @@ class OrderLineIn(BaseModel):
     line_no: int = 10
     material_code: str
     customer_material_code: str = ""
-    quantity: float
+    quantity: float = 1
     delivery_date: Optional[date] = None
     param_raw: str = ""
+    product_name: str = ""
+    spec: str = ""
+    unit: str = ""
+    extra_fields: dict[str, Any] = Field(default_factory=dict)
 
 
 class OrderLineOut(BaseModel):
@@ -185,6 +189,11 @@ class OrderLineOut(BaseModel):
     quantity: float
     delivery_date: Optional[date]
     param_raw: str
+    product_name: str = ""
+    spec: str = ""
+    unit: str = ""
+    extra_fields: dict[str, Any] = Field(default_factory=dict)
+    display_fields: dict[str, Any] = Field(default_factory=dict)
     status: str
     failure_code: str
     failure_reason: str
@@ -198,7 +207,11 @@ class OrderLineOut(BaseModel):
 class SalesOrderIn(BaseModel):
     customer_id: Optional[int] = None
     customer_order_no: str = ""
+    customer_name: str = ""
+    order_date: str = ""
+    project_name: str = ""
     remark: str = ""
+    header_fields: dict[str, Any] = Field(default_factory=dict)
     lines: list[OrderLineIn] = Field(default_factory=list)
 
 
@@ -207,6 +220,11 @@ class SalesOrderOut(BaseModel):
     order_no: str
     customer_id: Optional[int]
     customer_order_no: str
+    customer_name: str = ""
+    order_date: str = ""
+    project_name: str = ""
+    source_sheet: str = ""
+    header_fields: dict[str, Any] = Field(default_factory=dict)
     status: str
     source: str
     remark: str
@@ -214,6 +232,33 @@ class SalesOrderOut(BaseModel):
     created_at: datetime
     calculated_at: Optional[datetime]
     lines: list[OrderLineOut] = Field(default_factory=list)
+
+    class Config:
+        from_attributes = True
+
+
+class OrderFieldIn(BaseModel):
+    label: str
+    show_in_list: bool = True
+    show_in_form: bool = True
+
+
+class OrderFieldUpdate(BaseModel):
+    label: Optional[str] = None
+    enabled: Optional[bool] = None
+    show_in_list: Optional[bool] = None
+    show_in_form: Optional[bool] = None
+
+
+class OrderFieldOut(BaseModel):
+    id: int
+    field_key: str
+    label: str
+    locked: bool
+    enabled: bool
+    show_in_list: bool
+    show_in_form: bool
+    sort_order: int
 
     class Config:
         from_attributes = True

@@ -133,6 +133,12 @@ export const api = {
   },
   orders: {
     list: () => request('/orders'),
+    lines: (q = '', page = 1, pageSize = 20) =>
+      request(`/orders/lines?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}`),
+    fields: () => request('/orders/fields'),
+    addField: (data) => request('/orders/fields', { method: 'POST', body: JSON.stringify(data) }),
+    updateField: (id, data) => request(`/orders/fields/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    removeField: (id) => request(`/orders/fields/${id}`, { method: 'DELETE' }),
     get: (id) => request(`/orders/${id}`),
     create: (data) => request('/orders', { method: 'POST', body: JSON.stringify(data) }),
     confirm: (id, line_ids) =>

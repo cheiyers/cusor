@@ -1056,97 +1056,241 @@ function CustomersPage() {
   )
 }
 
+function emptyOrderLine(fields) {
+  const extra = {}
+  fields.forEach((f) => { extra[f.label] = '' })
+  return { material_code: '', param_raw: '', quantity: 1, extra }
+}
+
 function OrdersPage() {
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data' || profile.role === 'order_clerk'
   const [rows, setRows] = useState([])
+  const [fields, setFields] = useState([])
+  const [listFields, setListFields] = useState([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [q, setQ] = useState('')
+  const pageSize = 20
   const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
   const [file, setFile] = useState(null)
   const [mode, setMode] = useState('standard')
   const [templateId, setTemplateId] = useState('')
   const [templates, setTemplates] = useState([])
-  const [manual, setManual] = useState({
-    material_code: 'HL34073B', quantity: 1, param_raw: '', customer_order_no: 'PO-DEMO',
-  })
-  async function load() {
-    setRows(await api.orders.list())
+  const [newField, setNewField] = useState('')
+  const [header, setHeader] = useState({})
+  const [lines, setLines] = useState([])
+
+  const formFields = fields.filter((f) => f.enabled && f.show_in_form)
+
+  async function load(nextPage = page, keyword = q) {
+    const data = await api.orders.lines(keyword, nextPage, pageSize)
+    setRows(data.items || [])
+    setTotal(data.total || 0)
+    setPage(data.page || nextPage)
+    setListFields(data.fields || [])
+    const defs = await api.orders.fields()
+    setFields(defs)
     setTemplates(await api.templates.list())
+    setLines((prev) => (prev.length ? prev : [emptyOrderLine(defs.filter((f) => f.enabled && f.show_in_form))]))
   }
-  useEffect(() => { load().catch((e) => setError(e.message)) }, [])
+  useEffect(() => { load(1, '').catch((e) => setError(e.message)) }, [])
+
+  function setLineValue(index, field, value) {
+    setLines((prev) => prev.map((line, i) => {
+      if (i !== index) return line
+      if (field.field_key === 'material_code') return { ...line, material_code: value, extra: { ...line.extra, [field.label]: value } }
+      if (field.field_key === 'param_raw') return { ...line, param_raw: value, extra: { ...line.extra, [field.label]: value } }
+      if (field.field_key === 'quantity') return { ...line, quantity: value, extra: { ...line.extra, [field.label]: value } }
+      return { ...line, extra: { ...line.extra, [field.label]: value } }
+    }))
+  }
 
   async function createManual(e) {
     e.preventDefault()
+    setError(''); setMsg('')
     try {
+      const payloadLines = lines.map((line, idx) => ({
+        line_no: (idx + 1) * 10,
+        material_code: line.material_code || line.extra['HL物料号'] || line.extra['本公司物料号'] || '',
+        quantity: Number(line.quantity || line.extra['数量'] || 1),
+        param_raw: line.param_raw || line.extra['参数'] || '',
+        customer_material_code: line.extra['客户物料号'] || '',
+        product_name: line.extra['产品名称'] || '',
+        spec: line.extra['规格型号'] || '',
+        unit: line.extra['单位'] || '',
+        extra_fields: line.extra,
+      }))
+      if (payloadLines.some((line) => !String(line.material_code || '').trim())) {
+        setError('本公司料号不能缺失')
+        return
+      }
       await api.orders.create({
-        customer_order_no: manual.customer_order_no,
-        lines: [{
-          line_no: 10,
-          material_code: manual.material_code,
-          quantity: Number(manual.quantity),
-          param_raw: manual.param_raw,
-        }],
+        customer_order_no: header['订单号'] || '',
+        customer_name: header['客户名称'] || '',
+        order_date: header['日期'] || '',
+        project_name: header['项目名称'] || '',
+        header_fields: header,
+        lines: payloadLines,
       })
-      await load()
+      setMsg('已创建待确认订单')
+      setLines([emptyOrderLine(formFields)])
+      await load(1, q)
     } catch (err) { setError(err.message) }
   }
 
   async function doImport(e) {
     e.preventDefault()
     if (!file) return
+    setError(''); setMsg('')
     try {
       await api.orders.importFile(file, mode, templateId || null)
-      await load()
+      setMsg('导入完成，订单已进入待确认')
+      await load(1, q)
+    } catch (err) { setError(err.message) }
+  }
+
+  async function addField(e) {
+    e.preventDefault()
+    if (!newField.trim()) return
+    try {
+      await api.orders.addField({ label: newField.trim() })
+      setNewField('')
+      await load(page, q)
+    } catch (err) { setError(err.message) }
+  }
+
+  async function removeField(field) {
+    if (field.locked) {
+      setError('参数列和本公司料号不能删除')
+      return
+    }
+    try {
+      await api.orders.removeField(field.id)
+      await load(page, q)
+    } catch (err) { setError(err.message) }
+  }
+
+  async function restoreField(field) {
+    try {
+      await api.orders.updateField(field.id, { enabled: true, show_in_list: true, show_in_form: true })
+      await load(page, q)
     } catch (err) { setError(err.message) }
   }
 
   return (
     <div>
       <div className="card">
-        <h2>手工建单</h2>
-        <form className="row" onSubmit={createManual}>
-          <label>销售订单号<input value={manual.customer_order_no} onChange={(e) => setManual({ ...manual, customer_order_no: e.target.value })} /></label>
-          <label>本公司物料号<input value={manual.material_code} onChange={(e) => setManual({ ...manual, material_code: e.target.value })} /></label>
-          <label>数量<input type="number" step="any" value={manual.quantity} onChange={(e) => setManual({ ...manual, quantity: e.target.value })} /></label>
-          <label>参数列<input style={{ minWidth: 280 }} value={manual.param_raw} onChange={(e) => setManual({ ...manual, param_raw: e.target.value })} placeholder="长度：10 | 宽度：2 | 密度：0.5 | 材质：不锈钢" /></label>
-          <button type="submit">创建待确认订单</button>
-        </form>
+        <h2>订单字段</h2>
+        <p className="muted">上传和创建订单时使用这些字段。可以增加或删除，参数列和本公司料号必须保留。</p>
+        {canEdit && (
+          <form className="row" onSubmit={addField}>
+            <label>新增字段<input value={newField} onChange={(e) => setNewField(e.target.value)} placeholder="例如 工地名称" /></label>
+            <button type="submit">增加字段</button>
+          </form>
+        )}
+        <div className="chip-row">
+          {fields.filter((f) => f.enabled).map((f) => (
+            <span key={f.id} className="field-chip">
+              {f.label}{f.locked ? '（必留）' : ''}
+              {canEdit && !f.locked && <button type="button" className="danger" onClick={() => removeField(f)}>删除</button>}
+            </span>
+          ))}
+        </div>
+        {canEdit && fields.some((f) => !f.enabled) && (
+          <div className="chip-row">
+            {fields.filter((f) => !f.enabled).map((f) => (
+              <button key={f.id} type="button" className="secondary" onClick={() => restoreField(f)}>恢复 {f.label}</button>
+            ))}
+          </div>
+        )}
       </div>
-      <div className="card">
-        <h2>Excel 导入</h2>
-        <form className="row" onSubmit={doImport}>
-          <label>模式
-            <select value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="standard">标准模板</option>
-              <option value="mapped">客户映射</option>
-            </select>
-          </label>
-          <label>模板
-            <select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
-              <option value="">无</option>
-              {templates.map((t) => <option key={t.id} value={t.id}>{t.id} - {t.name}</option>)}
-            </select>
-          </label>
-          <label>文件<input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
-          <button type="submit">上传导入</button>
-        </form>
-        <p className="muted">标准列：客户名称/客户编码、销售订单号、本公司物料号、客户物料号、数量、客户交期、参数</p>
-      </div>
+      {canEdit && (
+        <div className="card">
+          <h2>手工建单</h2>
+          <form onSubmit={createManual}>
+            <div className="row">
+              {formFields.filter((f) => ['customer_order_no', 'order_date', 'customer_name', 'project_name'].includes(f.field_key)).map((f) => (
+                <label key={f.id}>{f.label}
+                  <input value={header[f.label] || ''} onChange={(e) => setHeader({ ...header, [f.label]: e.target.value })} />
+                </label>
+              ))}
+            </div>
+            {lines.map((line, index) => (
+              <div className="row order-line-form" key={index}>
+                {formFields.filter((f) => !['customer_order_no', 'order_date', 'customer_name', 'project_name'].includes(f.field_key)).map((f) => (
+                  <label key={f.id}>{f.label}{f.locked ? ' *' : ''}
+                    <input
+                      value={f.field_key === 'material_code' ? line.material_code : f.field_key === 'param_raw' ? line.param_raw : f.field_key === 'quantity' ? line.quantity : (line.extra[f.label] || '')}
+                      onChange={(e) => setLineValue(index, f, e.target.value)}
+                      placeholder={f.field_key === 'param_raw' ? '长度：10 | 宽度：2' : ''}
+                    />
+                  </label>
+                ))}
+                {lines.length > 1 && <button type="button" className="danger" onClick={() => setLines(lines.filter((_, i) => i !== index))}>删除行</button>}
+              </div>
+            ))}
+            <div className="row">
+              <button type="button" className="secondary" onClick={() => setLines([...lines, emptyOrderLine(formFields)])}>增加行</button>
+              <button type="submit">创建待确认订单</button>
+            </div>
+          </form>
+        </div>
+      )}
+      {canEdit && (
+        <div className="card">
+          <h2>Excel 导入</h2>
+          <form className="row" onSubmit={doImport}>
+            <label>模式
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="standard">标准模板</option>
+                <option value="mapped">客户映射</option>
+              </select>
+            </label>
+            <label>模板
+              <select value={templateId} onChange={(e) => setTemplateId(e.target.value)}>
+                <option value="">无</option>
+                {templates.map((t) => <option key={t.id} value={t.id}>{t.id} - {t.name}</option>)}
+              </select>
+            </label>
+            <label>文件<input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
+            <button type="submit">上传导入</button>
+          </form>
+          <p className="muted">可导入客户订单明细。文件必须包含本公司料号列；参数列可以后补，字段配置中必须保留参数列和本公司料号。</p>
+        </div>
+      )}
       {error && <p className="error">{error}</p>}
+      {msg && <p className="ok">{msg}</p>}
       <div className="card">
         <h2>订单列表</h2>
-        <table>
-          <thead><tr><th>系统单号</th><th>销售单号</th><th>来源</th><th>状态</th><th>行数</th><th></th></tr></thead>
-          <tbody>
-            {rows.map((o) => (
-              <tr key={o.id}>
-                <td>{o.order_no}</td>
-                <td>{o.customer_order_no}</td>
-                <td>{o.source}</td>
-                <td><span className={`badge ${o.status.includes('success') ? 'success' : o.status.includes('fail') ? 'failed' : 'pending'}`}>{o.status}</span></td>
-                <td>{o.lines?.length || 0}</td>
-                <td><Link to={`/orders/${o.id}`}>打开</Link></td>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); load(1, q).catch((err) => setError(err.message)) }}>
+          <label>查询<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="订单号/客户/物料/项目" /></label>
+          <button type="submit" className="secondary">查询</button>
+        </form>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>系统单号</th>
+                {listFields.map((f) => <th key={f.key}>{f.label}</th>)}
+                <th>状态</th>
+                <th></th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((o) => (
+                <tr key={o.id}>
+                  <td>{o.order_no}</td>
+                  {listFields.map((f) => <td key={f.key}>{fieldText((o.display_fields || {})[f.label])}</td>)}
+                  <td><span className={`badge ${String(o.status).includes('success') ? 'success' : String(o.status).includes('fail') ? 'failed' : 'pending'}`}>{o.status}</span></td>
+                  <td><Link to={`/orders/${o.order_id}`}>打开</Link></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, q).catch((e) => setError(e.message))} />
       </div>
     </div>
   )
@@ -1192,7 +1336,7 @@ function OrderDetailPage() {
     <div>
       <div className="card">
         <h2>订单 {order.order_no}</h2>
-        <p>销售单号：{order.customer_order_no} · 状态：{order.status} · 来源：{order.source}</p>
+        <p>订单号：{order.customer_order_no || '-'} · 客户：{order.customer_name || '-'} · 日期：{order.order_date || '-'} · 项目：{order.project_name || '-'} · 来源表：{order.source_sheet || '-'} · 状态：{order.status} · 来源：{order.source}</p>
         <div className="row">
           <button onClick={confirm}>确认并计算</button>
           <a className="btn secondary" href={`/api/orders/${id}/export/details`} onClick={(e) => {
@@ -1216,21 +1360,31 @@ function OrderDetailPage() {
       </div>
       <div className="card">
         <h3>订单行</h3>
-        <table>
-          <thead><tr><th>行</th><th>物料</th><th>数量</th><th>参数</th><th>状态</th><th>失败原因</th></tr></thead>
-          <tbody>
-            {order.lines.map((l) => (
-              <tr key={l.id}>
-                <td>{l.line_no}</td>
-                <td>{l.material_code}</td>
-                <td>{l.quantity}</td>
-                <td>{l.param_raw || l.params?.map((p) => `${p.param_code}:${p.param_value}`).join(' | ')}</td>
-                <td>{l.status}</td>
-                <td>{l.failure_reason}</td>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>行</th>
+                {[...new Set(order.lines.flatMap((l) => Object.keys(l.display_fields || {})))].map((key) => <th key={key}>{key}</th>)}
+                <th>状态</th>
+                <th>失败原因</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {order.lines.map((l) => {
+                const keys = [...new Set(order.lines.flatMap((item) => Object.keys(item.display_fields || {})))]
+                return (
+                  <tr key={l.id}>
+                    <td>{l.line_no}</td>
+                    {keys.map((key) => <td key={key}>{fieldText((l.display_fields || {})[key])}</td>)}
+                    <td>{l.status}</td>
+                    <td>{l.failure_reason}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
       <div className="card">
         <h3>需求明细</h3>

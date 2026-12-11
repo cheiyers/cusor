@@ -12,6 +12,19 @@ def ensure_schema() -> None:
         "materials": [("source_fields", "TEXT DEFAULT ''")],
         "bom_headers": [("source_fields", "TEXT DEFAULT ''")],
         "bom_lines": [("source_fields", "TEXT DEFAULT ''")],
+        "sales_orders": [
+            ("customer_name", "VARCHAR(256) DEFAULT ''"),
+            ("order_date", "VARCHAR(32) DEFAULT ''"),
+            ("project_name", "VARCHAR(256) DEFAULT ''"),
+            ("source_sheet", "VARCHAR(128) DEFAULT ''"),
+            ("header_fields", "TEXT DEFAULT ''"),
+        ],
+        "order_lines": [
+            ("product_name", "VARCHAR(256) DEFAULT ''"),
+            ("spec", "VARCHAR(512) DEFAULT ''"),
+            ("unit", "VARCHAR(32) DEFAULT ''"),
+            ("extra_fields", "TEXT DEFAULT ''"),
+        ],
     }
     with engine.begin() as conn:
         for table, columns in alters.items():

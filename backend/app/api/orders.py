@@ -13,6 +13,7 @@ from app.api.deps import DbDep
 from app.models import (
     User,
     AuditLog,
+    OrderFieldDef,
     OrderLine,
     OrderLineParam,
     RequirementDetail,
@@ -22,6 +23,9 @@ from app.models import (
 )
 from app.schemas import (
     ConfirmIn,
+    OrderFieldIn,
+    OrderFieldOut,
+    OrderFieldUpdate,
     OrderLineIn,
     RequirementDetailOut,
     RequirementSummaryOut,
@@ -31,9 +35,56 @@ from app.schemas import (
 from app.security import ROLE_CLERK, ROLE_MASTER, ROLE_VIEWER, require_roles
 from app.services.import_orders import import_excel
 from app.services.order_calc import clear_line_snapshot, confirm_and_calculate, mark_line_stale_on_edit
+from app.services.order_fields import ensure_order_fields, line_display, list_fields, store_extra
 from app.services.param_parser import parse_param_column
+from app.source_fields import parse_fields
+from sqlalchemy import func, or_
 
 router = APIRouter(prefix="/orders", tags=["orders"])
+
+
+def _order_out(order: SalesOrder) -> SalesOrderOut:
+    lines = []
+    for line in order.lines:
+        lines.append(
+            {
+                "id": line.id,
+                "line_no": line.line_no,
+                "material_code": line.material_code,
+                "customer_material_code": line.customer_material_code,
+                "quantity": line.quantity,
+                "delivery_date": line.delivery_date,
+                "param_raw": line.param_raw,
+                "product_name": line.product_name or "",
+                "spec": line.spec or "",
+                "unit": line.unit or "",
+                "extra_fields": parse_fields(line.extra_fields),
+                "display_fields": line_display(line, order),
+                "status": line.status,
+                "failure_code": line.failure_code,
+                "failure_reason": line.failure_reason,
+                "warnings": line.warnings,
+                "params": line.params,
+            }
+        )
+    return SalesOrderOut(
+        id=order.id,
+        order_no=order.order_no,
+        customer_id=order.customer_id,
+        customer_order_no=order.customer_order_no,
+        customer_name=order.customer_name or "",
+        order_date=order.order_date or "",
+        project_name=order.project_name or "",
+        source_sheet=order.source_sheet or "",
+        header_fields=parse_fields(order.header_fields),
+        status=order.status,
+        source=order.source,
+        remark=order.remark or "",
+        created_by=order.created_by,
+        created_at=order.created_at,
+        calculated_at=order.calculated_at,
+        lines=lines,
+    )
 
 
 def _load_order(db: DbDep, order_id: int) -> SalesOrder:
@@ -57,7 +108,144 @@ def list_orders(db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_
         .options(selectinload(SalesOrder.lines).selectinload(OrderLine.params))
         .order_by(SalesOrder.id.desc())
     ).all()
+    return [_order_out(row) for row in rows]
+
+
+@router.get("/fields", response_model=list[OrderFieldOut])
+def get_order_fields(db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER))):
+    rows = list_fields(db)
+    db.commit()
     return rows
+
+
+@router.post("/fields", response_model=OrderFieldOut)
+def create_order_field(
+    payload: OrderFieldIn,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK)),
+):
+    ensure_order_fields(db)
+    label = payload.label.strip()
+    if not label:
+        raise HTTPException(400, "字段名称不能为空")
+    if db.scalars(select(OrderFieldDef).where(OrderFieldDef.label == label)).first():
+        raise HTTPException(400, "字段名称已存在")
+    row = OrderFieldDef(
+        field_key=f"custom_{datetime.utcnow().strftime('%H%M%S%f')}",
+        label=label,
+        aliases="",
+        locked=False,
+        enabled=True,
+        show_in_list=payload.show_in_list,
+        show_in_form=payload.show_in_form,
+        sort_order=2000,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.put("/fields/{field_id}", response_model=OrderFieldOut)
+def update_order_field(
+    field_id: int,
+    payload: OrderFieldUpdate,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK)),
+):
+    row = db.get(OrderFieldDef, field_id)
+    if not row:
+        raise HTTPException(404, "字段不存在")
+    if row.locked and payload.enabled is False:
+        raise HTTPException(400, "参数列和本公司料号不能删除")
+    if row.locked and (payload.show_in_form is False or payload.show_in_list is False):
+        raise HTTPException(400, "参数列和本公司料号必须保留")
+    if payload.label is not None:
+        label = payload.label.strip()
+        if not label:
+            raise HTTPException(400, "字段名称不能为空")
+        row.label = label
+    if payload.enabled is not None:
+        row.enabled = payload.enabled
+    if payload.show_in_list is not None:
+        row.show_in_list = payload.show_in_list
+    if payload.show_in_form is not None:
+        row.show_in_form = payload.show_in_form
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+@router.delete("/fields/{field_id}")
+def delete_order_field(
+    field_id: int,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK)),
+):
+    row = db.get(OrderFieldDef, field_id)
+    if not row:
+        raise HTTPException(404, "字段不存在")
+    if row.locked:
+        raise HTTPException(400, "参数列和本公司料号不能删除")
+    row.enabled = False
+    row.show_in_list = False
+    row.show_in_form = False
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/lines")
+def list_order_lines(
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
+    q: str | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+):
+    stmt = select(OrderLine, SalesOrder).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
+    count_stmt = select(func.count()).select_from(OrderLine).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
+    keyword = (q or "").strip()
+    if keyword:
+        like = f"%{keyword}%"
+        cond = or_(
+            SalesOrder.order_no.like(like),
+            SalesOrder.customer_order_no.like(like),
+            SalesOrder.customer_name.like(like),
+            SalesOrder.project_name.like(like),
+            OrderLine.material_code.like(like),
+            OrderLine.product_name.like(like),
+            OrderLine.spec.like(like),
+            OrderLine.extra_fields.like(like),
+        )
+        stmt = stmt.where(cond)
+        count_stmt = count_stmt.where(cond)
+    total = db.scalar(count_stmt) or 0
+    rows = db.execute(
+        stmt.order_by(SalesOrder.id.desc(), OrderLine.line_no, OrderLine.id)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    items = []
+    for line, order in rows:
+        items.append(
+            {
+                "id": line.id,
+                "order_id": order.id,
+                "order_no": order.order_no,
+                "customer_order_no": order.customer_order_no,
+                "status": order.status,
+                "line_status": line.status,
+                "source": order.source,
+                "display_fields": line_display(line, order),
+            }
+        )
+    fields = [
+        {"key": f.field_key, "label": f.label, "locked": f.locked}
+        for f in list_fields(db, enabled_only=True)
+        if f.show_in_list
+    ]
+    db.commit()
+    return {"items": items, "total": total, "page": page, "page_size": page_size, "fields": fields}
 
 
 @router.get("/summary/aggregate", response_model=list[RequirementSummaryOut])
@@ -96,15 +284,24 @@ def aggregate_summary(
 
 @router.get("/{order_id}", response_model=SalesOrderOut)
 def get_order(order_id: int, db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER))):
-    return _load_order(db, order_id)
+    return _order_out(_load_order(db, order_id))
 
 
 @router.post("", response_model=SalesOrderOut)
 def create_order(payload: SalesOrderIn, db: DbDep, user: User = Depends(require_roles(ROLE_CLERK, ROLE_MASTER))):
+    if not payload.lines:
+        raise HTTPException(400, "请至少录入一行订单")
+    for line_in in payload.lines:
+        if not (line_in.material_code or "").strip():
+            raise HTTPException(400, "本公司料号不能缺失")
     order = SalesOrder(
         order_no=f"SO{datetime.utcnow().strftime('%Y%m%d%H%M%S%f')}",
         customer_id=payload.customer_id,
         customer_order_no=payload.customer_order_no,
+        customer_name=payload.customer_name,
+        order_date=payload.order_date,
+        project_name=payload.project_name,
+        header_fields=store_extra(payload.header_fields),
         remark=payload.remark,
         source="manual",
         status="draft_pending",
@@ -116,7 +313,7 @@ def create_order(payload: SalesOrderIn, db: DbDep, user: User = Depends(require_
         _add_line(db, order.id, line_in)
     db.add(AuditLog(actor=user.username, action="create", entity_type="sales_order", entity_id=str(order.id)))
     db.commit()
-    return _load_order(db, order.id)
+    return _order_out(_load_order(db, order.id))
 
 
 def _add_line(db: DbDep, order_id: int, line_in: OrderLineIn) -> OrderLine:
@@ -128,7 +325,11 @@ def _add_line(db: DbDep, order_id: int, line_in: OrderLineIn) -> OrderLine:
         customer_material_code=line_in.customer_material_code,
         quantity=line_in.quantity,
         delivery_date=line_in.delivery_date,
-        param_raw=line_in.param_raw,
+        param_raw=line_in.param_raw or "",
+        product_name=line_in.product_name or "",
+        spec=line_in.spec or "",
+        unit=line_in.unit or "",
+        extra_fields=store_extra(line_in.extra_fields),
         status="pending",
     )
     if parsed.error_code:
@@ -166,6 +367,11 @@ def update_line(
     line.quantity = payload.quantity
     line.delivery_date = payload.delivery_date
     line.param_raw = payload.param_raw
+    line.product_name = payload.product_name or line.product_name
+    line.spec = payload.spec or line.spec
+    line.unit = payload.unit or line.unit
+    if payload.extra_fields:
+        line.extra_fields = store_extra(payload.extra_fields)
     prev_status = line.status
     line.params.clear()
     parsed = parse_param_column(payload.param_raw)
@@ -198,7 +404,7 @@ def update_line(
     if order.status.startswith("calc_") or order.status == "pending_recalc":
         order.status = "pending_recalc"
     db.commit()
-    return _load_order(db, order_id)
+    return _order_out(_load_order(db, order_id))
 
 
 @router.post("/import", response_model=SalesOrderOut)
@@ -216,8 +422,9 @@ async def import_order(
         db.add(AuditLog(actor=user.username, action="import", entity_type="sales_order", entity_id=str(order.id)))
         db.commit()
     except ValueError as exc:
+        db.rollback()
         raise HTTPException(400, str(exc)) from exc
-    return _load_order(db, order.id)
+    return _order_out(_load_order(db, order.id))
 
 
 @router.post("/{order_id}/confirm", response_model=SalesOrderOut)
@@ -233,7 +440,7 @@ def confirm_order(
         db.commit()
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return _load_order(db, order_id)
+    return _order_out(_load_order(db, order_id))
 
 
 @router.get("/{order_id}/details", response_model=list[RequirementDetailOut])

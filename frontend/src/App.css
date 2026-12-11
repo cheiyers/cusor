@@ -71,6 +71,13 @@ button.chip.param { background: #eff6ff; color: #1e3a8a; border-color: #bfdbfe; 
 .table-scroll th { position: sticky; top: 0; z-index: 1; }
 .pager { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
 .batch-bar { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e5e7eb; }
+.field-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px;
+  padding: 4px 8px; font-size: 12px;
+}
+.field-chip button { padding: 2px 8px; font-size: 12px; }
+.order-line-form { margin: 10px 0; padding-bottom: 8px; border-bottom: 1px solid #f1f5f9; }
 input[type="checkbox"] { min-width: 16px; width: 16px; height: 16px; }
 .nowrap { white-space: nowrap; }
 .source-grid { margin-top: 8px; }

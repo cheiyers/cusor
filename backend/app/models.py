@@ -178,6 +178,11 @@ class SalesOrder(Base):
     # standard_import / mapped_import / manual
     source: Mapped[str] = mapped_column(String(32), default="manual")
     remark: Mapped[str] = mapped_column(Text, default="")
+    customer_name: Mapped[str] = mapped_column(String(256), default="")
+    order_date: Mapped[str] = mapped_column(String(32), default="")
+    project_name: Mapped[str] = mapped_column(String(256), default="")
+    source_sheet: Mapped[str] = mapped_column(String(128), default="")
+    header_fields: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
@@ -200,6 +205,10 @@ class OrderLine(Base):
     quantity: Mapped[float] = mapped_column(Float, default=1.0)
     delivery_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     param_raw: Mapped[str] = mapped_column(Text, default="")
+    product_name: Mapped[str] = mapped_column(String(256), default="")
+    spec: Mapped[str] = mapped_column(String(512), default="")
+    unit: Mapped[str] = mapped_column(String(32), default="")
+    extra_fields: Mapped[str] = mapped_column(Text, default="")
     # pending / invalid / success / failed / stale
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
     failure_code: Mapped[str] = mapped_column(String(64), default="")
@@ -224,6 +233,21 @@ class OrderLineParam(Base):
     param_value: Mapped[str] = mapped_column(String(256))
 
     order_line: Mapped[OrderLine] = relationship("OrderLine", back_populates="params")
+
+
+class OrderFieldDef(Base):
+    __tablename__ = "order_field_defs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    field_key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    label: Mapped[str] = mapped_column(String(128), unique=True)
+    aliases: Mapped[str] = mapped_column(Text, default="")
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    show_in_list: Mapped[bool] = mapped_column(Boolean, default=True)
+    show_in_form: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=100)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class RequirementSnapshot(Base):
