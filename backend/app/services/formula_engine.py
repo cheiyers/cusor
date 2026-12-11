@@ -10,6 +10,8 @@ from app.services.errors import FormulaError
 
 ALLOWED_FUNCTIONS = {
     "IF",
+    "IFS",
+    "IFERROR",
     "AND",
     "OR",
     "NOT",
@@ -23,6 +25,24 @@ ALLOWED_FUNCTIONS = {
     "MIN",
     "SQRT",
     "POWER",
+    "INT",
+    "TRUNC",
+    "MOD",
+    "SIGN",
+    "SUM",
+    "AVERAGE",
+    "PRODUCT",
+    "QUOTIENT",
+    "EVEN",
+    "ODD",
+    "PI",
+    "SIN",
+    "COS",
+    "TAN",
+    "LN",
+    "LOG",
+    "LOG10",
+    "EXP",
     "TRIM",
     "UPPER",
     "LOWER",
@@ -31,6 +51,16 @@ ALLOWED_FUNCTIONS = {
     "MID",
     "LEN",
     "VALUE",
+    "CONCAT",
+    "CONCATENATE",
+    "SUBSTITUTE",
+    "REPLACE",
+    "FIND",
+    "SEARCH",
+    "EXACT",
+    "ISNUMBER",
+    "ISTEXT",
+    "ISBLANK",
     "TRUE",
     "FALSE",
 }
@@ -153,6 +183,8 @@ class _SafeEvaluator(ast.NodeVisitor):
             ast.Pow: operator.pow,
         }
         op_type = type(node.op)
+        if op_type is ast.BitAnd:
+            return f"{left}{right}"
         if op_type not in ops:
             raise FormulaError("FORMULA_INVALID", "不支持的二元运算")
         try:
@@ -208,6 +240,33 @@ class _SafeEvaluator(ast.NodeVisitor):
         name = node.func.id.upper()
         if name not in ALLOWED_FUNCTIONS:
             raise FormulaError("FORMULA_INVALID", f"函数不在白名单: {name}")
+        if name == "IF":
+            if len(node.args) < 2:
+                raise FormulaError("FORMULA_INVALID", "IF 参数不足")
+            cond = _truthy(self.visit(node.args[0]))
+            if cond:
+                return self.visit(node.args[1])
+            return self.visit(node.args[2]) if len(node.args) > 2 else False
+        if name == "IFS":
+            if len(node.args) < 2 or len(node.args) % 2:
+                raise FormulaError("FORMULA_INVALID", "IFS 需要成对的条件和结果")
+            for idx in range(0, len(node.args), 2):
+                if _truthy(self.visit(node.args[idx])):
+                    return self.visit(node.args[idx + 1])
+            raise FormulaError("FORMULA_INVALID", "IFS 没有满足的条件")
+        if name == "IFERROR":
+            if not node.args:
+                raise FormulaError("FORMULA_INVALID", "IFERROR 参数不足")
+            try:
+                return self.visit(node.args[0])
+            except FormulaError:
+                return self.visit(node.args[1]) if len(node.args) > 1 else ""
+        if name == "TRUE":
+            return True
+        if name == "FALSE":
+            return False
+        if name == "PI":
+            return math.pi
         args = [self.visit(a) for a in node.args]
         return self._call(name, args)
 
@@ -274,10 +333,125 @@ class _SafeEvaluator(ast.NodeVisitor):
             return len(str(args[0]))
         if name == "VALUE":
             return _to_number(args[0])
-        if name == "TRUE":
-            return True
-        if name == "FALSE":
-            return False
+        if name == "INT":
+            return math.floor(_to_number(args[0]))
+        if name == "TRUNC":
+            number = _to_number(args[0])
+            digits = int(_to_number(args[1])) if len(args) > 1 else 0
+            factor = 10 ** digits
+            truncated = math.trunc(number * factor) / factor
+            return truncated
+        if name == "MOD":
+            divisor = _to_number(args[1])
+            if divisor == 0:
+                raise FormulaError("FORMULA_DIV_BY_ZERO", "MOD 除数不能为 0")
+            return _to_number(args[0]) % divisor
+        if name == "SIGN":
+            number = _to_number(args[0])
+            return 0 if number == 0 else (1 if number > 0 else -1)
+        if name == "SUM":
+            return sum(_to_number(a) for a in args)
+        if name == "AVERAGE":
+            if not args:
+                raise FormulaError("FORMULA_INVALID", "AVERAGE 参数不足")
+            return sum(_to_number(a) for a in args) / len(args)
+        if name == "PRODUCT":
+            result = 1.0
+            for a in args:
+                result *= _to_number(a)
+            return result
+        if name == "QUOTIENT":
+            divisor = _to_number(args[1])
+            if divisor == 0:
+                raise FormulaError("FORMULA_DIV_BY_ZERO", "QUOTIENT 除数不能为 0")
+            return math.trunc(_to_number(args[0]) / divisor)
+        if name == "EVEN":
+            number = _to_number(args[0])
+            sign = -1 if number < 0 else 1
+            value = math.ceil(abs(number))
+            if value % 2:
+                value += 1
+            return sign * value
+        if name == "ODD":
+            number = _to_number(args[0])
+            sign = -1 if number < 0 else 1
+            value = math.ceil(abs(number))
+            if value % 2 == 0:
+                value += 1
+            return sign * value
+        if name == "SIN":
+            return math.sin(_to_number(args[0]))
+        if name == "COS":
+            return math.cos(_to_number(args[0]))
+        if name == "TAN":
+            return math.tan(_to_number(args[0]))
+        if name == "LN":
+            number = _to_number(args[0])
+            if number <= 0:
+                raise FormulaError("FORMULA_TYPE_MISMATCH", "LN 参数必须大于 0")
+            return math.log(number)
+        if name == "LOG10":
+            number = _to_number(args[0])
+            if number <= 0:
+                raise FormulaError("FORMULA_TYPE_MISMATCH", "LOG10 参数必须大于 0")
+            return math.log10(number)
+        if name == "LOG":
+            number = _to_number(args[0])
+            base = _to_number(args[1]) if len(args) > 1 else 10.0
+            if number <= 0 or base <= 0 or base == 1:
+                raise FormulaError("FORMULA_TYPE_MISMATCH", "LOG 参数无效")
+            return math.log(number, base)
+        if name == "EXP":
+            return math.exp(_to_number(args[0]))
+        if name in {"CONCAT", "CONCATENATE"}:
+            return "".join("" if a is None else str(a) for a in args)
+        if name == "SUBSTITUTE":
+            text = str(args[0])
+            old = str(args[1])
+            new = str(args[2])
+            if len(args) > 3:
+                instance = int(_to_number(args[3]))
+                start = 0
+                found = 0
+                while True:
+                    pos = text.find(old, start)
+                    if pos < 0:
+                        return text
+                    found += 1
+                    if found == instance:
+                        return text[:pos] + new + text[pos + len(old) :]
+                    start = pos + max(len(old), 1)
+            return text.replace(old, new)
+        if name == "REPLACE":
+            text = str(args[0])
+            start = max(int(_to_number(args[1])) - 1, 0)
+            count = int(_to_number(args[2]))
+            return text[:start] + str(args[3]) + text[start + count :]
+        if name == "FIND":
+            pos = str(args[1]).find(str(args[0]), int(_to_number(args[2])) - 1 if len(args) > 2 else 0)
+            if pos < 0:
+                raise FormulaError("FORMULA_INVALID", "FIND 未找到文本")
+            return pos + 1
+        if name == "SEARCH":
+            haystack = str(args[1]).casefold()
+            needle = str(args[0]).casefold()
+            start = int(_to_number(args[2])) - 1 if len(args) > 2 else 0
+            pos = haystack.find(needle, start)
+            if pos < 0:
+                raise FormulaError("FORMULA_INVALID", "SEARCH 未找到文本")
+            return pos + 1
+        if name == "EXACT":
+            return str(args[0]) == str(args[1])
+        if name == "ISNUMBER":
+            try:
+                _to_number(args[0])
+                return not isinstance(args[0], bool)
+            except FormulaError:
+                return False
+        if name == "ISTEXT":
+            return isinstance(args[0], str)
+        if name == "ISBLANK":
+            return args[0] is None or args[0] == ""
         raise FormulaError("FORMULA_INVALID", f"未实现函数: {name}")
 
 

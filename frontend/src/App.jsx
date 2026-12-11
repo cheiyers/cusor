@@ -346,6 +346,36 @@ const FORMULA_HINTS = [
   ['TRIM', 'TRIM(文本)', 'TRIM(材质)'],
   ['UPPER', 'UPPER(文本)', 'UPPER(材质)'],
   ['LOWER', 'LOWER(文本)', 'LOWER(材质)'],
+  ['IFS', 'IFS(条件1, 结果1, 条件2, 结果2)', 'IFS(厚度>10, 2, 厚度>5, 1, TRUE, 0)'],
+  ['IFERROR', 'IFERROR(公式, 出错时的值)', 'IFERROR(长度/宽度, 0)'],
+  ['INT', 'INT(数值)', 'INT(长度)'],
+  ['TRUNC', 'TRUNC(数值, 小数位)', 'TRUNC(长度, 1)'],
+  ['MOD', 'MOD(被除数, 除数)', 'MOD(长度, 2)'],
+  ['SIGN', 'SIGN(数值)', 'SIGN(长度-宽度)'],
+  ['SUM', 'SUM(数值...)', 'SUM(长度, 宽度, 厚度)'],
+  ['AVERAGE', 'AVERAGE(数值...)', 'AVERAGE(长度, 宽度)'],
+  ['PRODUCT', 'PRODUCT(数值...)', 'PRODUCT(长度, 宽度)'],
+  ['QUOTIENT', 'QUOTIENT(被除数, 除数)', 'QUOTIENT(长度, 2)'],
+  ['EVEN', 'EVEN(数值)', 'EVEN(长度)'],
+  ['ODD', 'ODD(数值)', 'ODD(长度)'],
+  ['PI', 'PI()', 'PI()*长度'],
+  ['SIN', 'SIN(弧度)', 'SIN(长度)'],
+  ['COS', 'COS(弧度)', 'COS(长度)'],
+  ['TAN', 'TAN(弧度)', 'TAN(长度)'],
+  ['LN', 'LN(数值)', 'LN(长度)'],
+  ['LOG', 'LOG(数值, 底数)', 'LOG(长度, 10)'],
+  ['LOG10', 'LOG10(数值)', 'LOG10(长度)'],
+  ['EXP', 'EXP(数值)', 'EXP(长度)'],
+  ['CONCAT', 'CONCAT(文本...)', 'CONCAT(材质, "-", 厚度)'],
+  ['CONCATENATE', 'CONCATENATE(文本...)', 'CONCATENATE(材质, 厚度)'],
+  ['SUBSTITUTE', 'SUBSTITUTE(文本, 原文本, 新文本)', 'SUBSTITUTE(材质, "钢", "铝")'],
+  ['REPLACE', 'REPLACE(文本, 起点, 个数, 新文本)', 'REPLACE(材质, 1, 1, "A")'],
+  ['FIND', 'FIND(查找文本, 原文)', 'FIND("钢", 材质)'],
+  ['SEARCH', 'SEARCH(查找文本, 原文)', 'SEARCH("钢", 材质)'],
+  ['EXACT', 'EXACT(文本1, 文本2)', 'EXACT(材质, "不锈钢")'],
+  ['ISNUMBER', 'ISNUMBER(值)', 'ISNUMBER(长度)'],
+  ['ISTEXT', 'ISTEXT(值)', 'ISTEXT(材质)'],
+  ['ISBLANK', 'ISBLANK(值)', 'ISBLANK(厚度)'],
 ]
 
 function BomBranch({ line, depth, onError }) {
@@ -690,7 +720,7 @@ function BomsPage() {
             {header.is_parametric && (
               <div className="formula-help">
                 <strong>公式提示</strong>
-                <p className="muted">先点要用公式的格子，再点函数或参数插入。参数名可直接写在公式里，例如 长度*宽度*密度。</p>
+                <p className="muted">先点要用公式的格子，再点函数或参数插入。函数可以嵌套，例如 IF(AND(长度&gt;0, 宽度&gt;0), ROUND(长度*宽度*密度, 2), 0)。参数名可直接写在公式里，例如 长度*宽度*密度。</p>
                 <div className="chip-row">
                   {FORMULA_HINTS.map(([name, syntax, example]) => (
                     <button

@@ -311,11 +311,15 @@ flowchart LR
 
 **运算符：** `+ - * / ^ ( )`；比较 `> >= < <= = <>`
 
-**逻辑函数：** `IF`, `AND`, `OR`, `NOT`
+**逻辑函数：** `IF`, `IFS`, `IFERROR`, `AND`, `OR`, `NOT`
 
-**数学函数：** `ABS`, `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `CEILING`, `FLOOR`, `MAX`, `MIN`, `SQRT`, `POWER`
+**数学函数：** `ABS`, `ROUND`, `ROUNDUP`, `ROUNDDOWN`, `CEILING`, `FLOOR`, `MAX`, `MIN`, `SQRT`, `POWER`, `INT`, `TRUNC`, `MOD`, `SIGN`, `SUM`, `AVERAGE`, `PRODUCT`, `QUOTIENT`, `EVEN`, `ODD`, `PI`, `SIN`, `COS`, `TAN`, `LN`, `LOG`, `LOG10`, `EXP`
 
-**文本函数：** `TRIM`, `UPPER`, `LOWER`, `LEFT`, `RIGHT`, `MID`, `LEN`, `VALUE`
+**文本函数：** `TRIM`, `UPPER`, `LOWER`, `LEFT`, `RIGHT`, `MID`, `LEN`, `VALUE`, `CONCAT`, `CONCATENATE`, `SUBSTITUTE`, `REPLACE`, `FIND`, `SEARCH`, `EXACT`
+
+**判断函数：** `ISNUMBER`, `ISTEXT`, `ISBLANK`
+
+函数参数中可以再写函数，形成嵌套公式。`IF` 只计算实际走到的分支。文本可用 `&` 连接。
 
 ### 7.3 明确不支持
 
