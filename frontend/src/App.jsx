@@ -122,18 +122,55 @@ function MaterialsPage() {
   const pageSize = 15
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
-  const [q, setQ] = useState('')
+  const emptyFilters = { q: '', code: '', name: '', spec: '', unit: '', material_type: '', status: '', material_attr: '', warehouse: '', source: '', include_in_summary: '' }
+  const [filters, setFilters] = useState(emptyFilters)
+  const [selected, setSelected] = useState([])
+  const [batch, setBatch] = useState({ status: '', material_type: '', include_in_summary: '' })
   const [editingId, setEditingId] = useState(null)
   const [importFile, setImportFile] = useState(null)
   const empty = { code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '', spec: '', status: 'active', is_purchasable: true, source_fields: {} }
   const [form, setForm] = useState(empty)
-  async function load(keyword = q, nextPage = page) {
-    const data = await api.materials.page(keyword, nextPage, pageSize)
+  async function load(nextPage = page, nextFilters = filters) {
+    const data = await api.materials.page(nextFilters, nextPage, pageSize)
     setRows(data.items || [])
     setTotal(data.total || 0)
     setPage(data.page || nextPage)
   }
-  useEffect(() => { load('', 1).catch((e) => setError(e.message)) }, [])
+  useEffect(() => { load(1, emptyFilters).catch((e) => setError(e.message)) }, [])
+  function toggleOne(id) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+  function togglePage() {
+    const ids = rows.map((r) => r.id)
+    const allOn = ids.length > 0 && ids.every((id) => selected.includes(id))
+    setSelected((prev) => (allOn ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])]))
+  }
+  async function applyBatch(applyFiltered) {
+    setError(''); setMsg('')
+    const payload = {
+      ids: selected,
+      apply_filtered: applyFiltered,
+      filters,
+      status: batch.status || null,
+      material_type: batch.material_type || null,
+      include_in_summary: batch.include_in_summary === '' ? null : batch.include_in_summary === 'true',
+    }
+    if (!payload.status && !payload.material_type && payload.include_in_summary === null) {
+      setError('请选择要批量修改的状态、类型或汇总方式')
+      return
+    }
+    if (applyFiltered && !window.confirm(`确认按当前筛选条件批量修改 ${total} 条物料？`)) return
+    if (!applyFiltered && !selected.length) {
+      setError('请先勾选物料')
+      return
+    }
+    try {
+      const res = await api.materials.batchUpdate(payload)
+      setMsg(`已批量更新 ${res.updated} 条物料`)
+      setSelected([])
+      await load(1)
+    } catch (err) { setError(err.message) }
+  }
   function setSource(key, value) {
     const source = { ...(form.source_fields || {}), [key]: value }
     const next = { ...form, source_fields: source }
@@ -159,7 +196,7 @@ function MaterialsPage() {
       else await api.materials.create(payload)
       setForm(empty); setEditingId(null)
       setMsg(editingId ? '已更新物料' : '已新增物料')
-      await load()
+      await load(page)
     } catch (err) { setError(err.message) }
   }
   function editRow(r) {
@@ -175,7 +212,7 @@ function MaterialsPage() {
     if (!window.confirm('确认删除该物料？')) return
     try {
       await api.materials.remove(id)
-      await load()
+      await load(page)
     } catch (err) { setError(err.message) }
   }
   async function doImport(e) {
@@ -185,17 +222,86 @@ function MaterialsPage() {
     try {
       const res = await api.master.importXlsx(importFile, true)
       setMsg(`导入完成：${JSON.stringify(res.stats)}`)
-      await load(q, 1)
+      await load(1)
     } catch (err) { setError(err.message); setMsg('') }
   }
   return (
     <div>
       <div className="card">
         <h2>物料主数据</h2>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); load(q, 1).catch((err) => setError(err.message)) }}>
-          <label>搜索<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="物料号/名称" /></label>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+          <label>综合搜索<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="物料号/名称/规格" /></label>
+          <label>代码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
+          <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
+          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+          <label>基本计量单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
+          <label>物料属性
+            <select value={filters.material_attr} onChange={(e) => setFilters({ ...filters, material_attr: e.target.value })}>
+              <option value="">全部</option>
+              <option value="外购">外购</option>
+              <option value="自制">自制</option>
+              <option value="组装件">组装件</option>
+            </select>
+          </label>
+          <label>计算类型
+            <select value={filters.material_type} onChange={(e) => setFilters({ ...filters, material_type: e.target.value })}>
+              <option value="">全部</option>
+              <option value="finished">成品</option>
+              <option value="semi">半成品</option>
+              <option value="raw">原材料</option>
+              <option value="phantom">虚拟件</option>
+            </select>
+          </label>
+          <label>状态
+            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="active">启用</option>
+              <option value="inactive">停用</option>
+            </select>
+          </label>
+          <label>默认仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
+          <label>来源<input value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })} /></label>
+          <label>参与汇总
+            <select value={filters.include_in_summary} onChange={(e) => setFilters({ ...filters, include_in_summary: e.target.value })}>
+              <option value="">全部</option>
+              <option value="true">是</option>
+              <option value="false">否</option>
+            </select>
+          </label>
           <button type="submit" className="secondary">查询</button>
+          <button type="button" className="secondary" onClick={() => { setFilters(emptyFilters); setSelected([]); load(1, emptyFilters).catch((err) => setError(err.message)) }}>重置</button>
         </form>
+        {canEdit && (
+          <div className="row batch-bar">
+            <span className="muted">已选 {selected.length} 条</span>
+            <label>批量状态
+              <select value={batch.status} onChange={(e) => setBatch({ ...batch, status: e.target.value })}>
+                <option value="">不改</option>
+                <option value="active">启用</option>
+                <option value="inactive">停用</option>
+              </select>
+            </label>
+            <label>批量类型
+              <select value={batch.material_type} onChange={(e) => setBatch({ ...batch, material_type: e.target.value })}>
+                <option value="">不改</option>
+                <option value="finished">成品</option>
+                <option value="semi">半成品</option>
+                <option value="raw">原材料</option>
+                <option value="phantom">虚拟件</option>
+              </select>
+            </label>
+            <label>批量汇总
+              <select value={batch.include_in_summary} onChange={(e) => setBatch({ ...batch, include_in_summary: e.target.value })}>
+                <option value="">不改</option>
+                <option value="true">是</option>
+                <option value="false">否</option>
+              </select>
+            </label>
+            <button type="button" className="edit" onClick={() => applyBatch(false)}>修改所选</button>
+            <button type="button" className="secondary" onClick={() => applyBatch(true)}>按筛选结果修改</button>
+            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
+          </div>
+        )}
         {canEdit && (
           <>
             <h3>{editingId ? `编辑 #${editingId}` : '新增/编辑物料'}</h3>
@@ -249,8 +355,10 @@ function MaterialsPage() {
           <table>
             <thead>
               <tr>
+                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
                 {MATERIAL_HEADERS.map((key) => <th key={key}>{key}</th>)}
                 <th>计算类型</th>
+                <th>状态</th>
                 <th>汇总</th>
                 <th></th>
               </tr>
@@ -258,8 +366,10 @@ function MaterialsPage() {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.id}>
+                  {canEdit && <td><input type="checkbox" checked={selected.includes(r.id)} onChange={() => toggleOne(r.id)} /></td>}
                   {MATERIAL_HEADERS.map((key) => <td key={key}>{fieldText((r.display_fields || {})[key])}</td>)}
                   <td>{r.material_type}</td>
+                  <td>{r.status === 'inactive' ? '停用' : '启用'}</td>
                   <td>{r.include_in_summary ? 'Y' : ''}</td>
                   <td className="nowrap">
                     {canEdit && (
@@ -274,7 +384,7 @@ function MaterialsPage() {
             </tbody>
           </table>
         </div>
-        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(q, next).catch((e) => setError(e.message))} />
+        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, filters).catch((e) => setError(e.message))} />
       </div>
     </div>
   )
@@ -432,12 +542,18 @@ function BomsPage() {
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const pageSize = 15
-  const [statusFilter, setStatusFilter] = useState('')
+  const emptyBomFilters = {
+    q: '', parent_code: '', parent_name: '', spec: '', version: '', status: '',
+    is_parametric: '', is_default: '', use_status: '', audit_status: '', group_code: '', parent_type: '', warehouse: '',
+  }
+  const [filters, setFilters] = useState(emptyBomFilters)
+  const [selected, setSelected] = useState([])
+  const [batchStatus, setBatchStatus] = useState('changing')
   const [materials, setMaterials] = useState([])
   const [params, setParams] = useState([])
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
-  const [q, setQ] = useState('')
+  const [q] = useState('')
   const [childQ, setChildQ] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [opened, setOpened] = useState(null)
@@ -450,17 +566,50 @@ function BomsPage() {
   const [trialParams, setTrialParams] = useState('长度:2 | 宽度:3')
   const [trialResult, setTrialResult] = useState('')
 
-  async function load(keyword = q, nextPage = page, status = statusFilter) {
-    const data = await api.boms.page(keyword, nextPage, pageSize, status)
+  async function load(nextPage = page, nextFilters = filters) {
+    const data = await api.boms.page(nextFilters, nextPage, pageSize)
     setRows(data.items || [])
     setTotal(data.total || 0)
     setPage(data.page || nextPage)
-    if (keyword) setMaterials(await api.materials.list(keyword, 50))
+    if (nextFilters.q || nextFilters.parent_code) {
+      setMaterials(await api.materials.list(nextFilters.q || nextFilters.parent_code, 50))
+    }
   }
   useEffect(() => {
-    load('', 1, '').catch((e) => setError(e.message))
+    load(1, emptyBomFilters).catch((e) => setError(e.message))
     api.params.list().then(setParams).catch(() => setParams([]))
   }, [])
+  function toggleOne(id) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+  function togglePage() {
+    const ids = rows.map((r) => r.id)
+    const allOn = ids.length > 0 && ids.every((id) => selected.includes(id))
+    setSelected((prev) => (allOn ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])]))
+  }
+  async function applyBatchStatus(applyFiltered) {
+    setError(''); setMsg('')
+    if (!batchStatus) {
+      setError('请选择要改成的 BOM 状态')
+      return
+    }
+    if (applyFiltered && !window.confirm(`确认把当前筛选结果中的 ${total} 条 BOM 改为${STATUS_LABEL[batchStatus] || batchStatus}？`)) return
+    if (!applyFiltered && !selected.length) {
+      setError('请先勾选 BOM')
+      return
+    }
+    try {
+      const res = await api.boms.batchStatus({
+        ids: selected,
+        apply_filtered: applyFiltered,
+        filters,
+        status: batchStatus,
+      })
+      setMsg(`已批量修改 ${res.updated} 条 BOM 状态`)
+      setSelected([])
+      await load(1, filters)
+    } catch (err) { setError(err.message) }
+  }
 
   async function searchChildren() {
     setMaterials(await api.materials.list(childQ || q, 50))
@@ -556,7 +705,7 @@ function BomsPage() {
         setEditingId(created.id)
       }
       setMsg('BOM 已保存')
-      await load(header.parent_code || q, 1)
+      await load(1, header.parent_code ? { ...filters, q: header.parent_code } : filters)
       if (editingId) setOpened(await api.boms.get(editingId))
     } catch (err) { setError(err.message) }
   }
@@ -566,7 +715,7 @@ function BomsPage() {
     try {
       await api.boms.remove(id)
       if (editingId === id) newBom()
-      await load()
+      await load(page, filters)
     } catch (err) { setError(err.message) }
   }
 
@@ -606,21 +755,83 @@ function BomsPage() {
     <div>
       <div className="card">
         <h2>BOM 维护（标准 / 参数化）</h2>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); load(q, 1, statusFilter).catch((err) => setError(err.message)) }}>
-          <label>搜索母件/版本<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="如 HL34073B" /></label>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+          <label>综合搜索<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="如 HL34073B" /></label>
+          <label>组件父阶<input value={filters.parent_code} onChange={(e) => setFilters({ ...filters, parent_code: e.target.value })} /></label>
+          <label>物料名称<input value={filters.parent_name} onChange={(e) => setFilters({ ...filters, parent_name: e.target.value })} /></label>
+          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+          <label>BOM单号<input value={filters.version} onChange={(e) => setFilters({ ...filters, version: e.target.value })} /></label>
+          <label>组别代码<input value={filters.group_code} onChange={(e) => setFilters({ ...filters, group_code: e.target.value })} /></label>
           <label>状态
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
               <option value="">全部</option>
               <option value="active">生效</option>
               <option value="changing">变更</option>
               <option value="inactive">停用</option>
               <option value="draft">草稿</option>
               <option value="obsolete">作废</option>
+              <option value="active,changing">生效或变更</option>
+              <option value="inactive,obsolete">停用或作废</option>
             </select>
           </label>
+          <label>类型
+            <select value={filters.is_parametric} onChange={(e) => setFilters({ ...filters, is_parametric: e.target.value })}>
+              <option value="">全部</option>
+              <option value="false">标准</option>
+              <option value="true">参数化</option>
+            </select>
+          </label>
+          <label>默认
+            <select value={filters.is_default} onChange={(e) => setFilters({ ...filters, is_default: e.target.value })}>
+              <option value="">全部</option>
+              <option value="true">是</option>
+              <option value="false">否</option>
+            </select>
+          </label>
+          <label>使用状态
+            <select value={filters.use_status} onChange={(e) => setFilters({ ...filters, use_status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="使用">使用</option>
+              <option value="未使用">未使用</option>
+            </select>
+          </label>
+          <label>审核状态
+            <select value={filters.audit_status} onChange={(e) => setFilters({ ...filters, audit_status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="已审核">已审核</option>
+              <option value="未审核">未审核</option>
+            </select>
+          </label>
+          <label>物料类型
+            <select value={filters.parent_type} onChange={(e) => setFilters({ ...filters, parent_type: e.target.value })}>
+              <option value="">全部</option>
+              <option value="自制">自制</option>
+              <option value="组装件">组装件</option>
+              <option value="外购">外购</option>
+            </select>
+          </label>
+          <label>发料仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
           <button type="submit" className="secondary">查询</button>
+          <button type="button" className="secondary" onClick={() => { setFilters(emptyBomFilters); setSelected([]); load(1, emptyBomFilters).catch((err) => setError(err.message)) }}>重置</button>
           {canEdit && <button type="button" onClick={newBom}>新建 BOM</button>}
         </form>
+        {canEdit && (
+          <div className="row batch-bar">
+            <span className="muted">已选 {selected.length} 条</span>
+            <label>批量状态
+              <select value={batchStatus} onChange={(e) => setBatchStatus(e.target.value)}>
+                <option value="draft">草稿</option>
+                <option value="active">生效</option>
+                <option value="changing">变更</option>
+                <option value="inactive">停用</option>
+                <option value="obsolete">作废</option>
+              </select>
+            </label>
+            <button type="button" className="edit" onClick={() => applyBatchStatus(false)}>修改所选状态</button>
+            <button type="button" className="secondary" onClick={() => applyBatchStatus(true)}>按筛选结果改状态</button>
+            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
+          </div>
+        )}
         <p className="muted">标准 BOM 只能填固定用量；参数化 BOM 可维护用量公式与启用条件。</p>
         {error && <p className="error">{error}</p>}
         {msg && <p className="ok">{msg}</p>}
@@ -631,6 +842,7 @@ function BomsPage() {
           <table>
             <thead>
               <tr>
+                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
                 {BOM_HEADERS.map((key) => <th key={key}>{key}</th>)}
                 <th>类型</th>
                 <th>状态</th>
@@ -641,6 +853,7 @@ function BomsPage() {
             <tbody>
               {rows.map((b) => (
                 <tr key={b.id}>
+                  {canEdit && <td><input type="checkbox" checked={selected.includes(b.id)} onChange={() => toggleOne(b.id)} /></td>}
                   {BOM_HEADERS.map((key) => <td key={key}>{fieldText((b.display_fields || {})[key])}</td>)}
                   <td>{b.is_parametric ? '参数化' : '标准'}</td>
                   <td><span className={`badge status-${b.status}`}>{b.status_label || STATUS_LABEL[b.status] || b.status}</span></td>
@@ -654,7 +867,7 @@ function BomsPage() {
             </tbody>
           </table>
         </div>
-        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(q, next, statusFilter).catch((e) => setError(e.message))} />
+        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, filters).catch((e) => setError(e.message))} />
       </div>
 
       {opened && (

@@ -47,6 +47,15 @@ async function request(path, options = {}) {
   return res.blob()
 }
 
+function queryString(params = {}) {
+  const search = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value === '' || value === null || value === undefined) return
+    search.set(key, String(value))
+  })
+  return search.toString()
+}
+
 export const api = {
   login: async (username, password) => {
     const body = new URLSearchParams({
@@ -80,9 +89,10 @@ export const api = {
       const data = await request(`/materials?limit=${limit}&q=${encodeURIComponent(q || '')}`)
       return Array.isArray(data) ? data : (data.items || [])
     },
-    page: (q = '', page = 1, pageSize = 20) =>
-      request(`/materials?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}`),
+    page: (filters = {}, page = 1, pageSize = 20) =>
+      request(`/materials?${queryString({ ...filters, page, page_size: pageSize })}`),
     create: (data) => request('/materials', { method: 'POST', body: JSON.stringify(data) }),
+    batchUpdate: (data) => request('/materials/batch-update', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     remove: (id) => request(`/materials/${id}`, { method: 'DELETE' }),
   },
@@ -95,8 +105,9 @@ export const api = {
       const data = await request(`/boms?limit=${limit}&include_lines=${includeLines}&q=${encodeURIComponent(q || '')}`)
       return Array.isArray(data) ? data : (data.items || [])
     },
-    page: (q = '', page = 1, pageSize = 20, status = '') =>
-      request(`/boms?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}${status ? `&status=${encodeURIComponent(status)}` : ''}`),
+    page: (filters = {}, page = 1, pageSize = 20) =>
+      request(`/boms?${queryString({ ...(typeof filters === 'string' ? { q: filters } : filters), page, page_size: pageSize })}`),
+    batchStatus: (data) => request('/boms/batch-status', { method: 'POST', body: JSON.stringify(data) }),
     get: (id) => request(`/boms/${id}`),
     tree: (id) => request(`/boms/${id}/tree`),
     byMaterial: (materialId) => request(`/boms/by-material/${materialId}`),

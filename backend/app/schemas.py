@@ -27,6 +27,22 @@ class MaterialIn(BaseModel):
     source_fields: dict[str, Any] = Field(default_factory=dict)
 
 
+class MaterialBatchIn(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    apply_filtered: bool = False
+    filters: dict[str, Any] = Field(default_factory=dict)
+    status: Optional[str] = None
+    material_type: Optional[str] = None
+    include_in_summary: Optional[bool] = None
+
+
+class BomBatchStatusIn(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    apply_filtered: bool = False
+    filters: dict[str, Any] = Field(default_factory=dict)
+    status: str
+
+
 class MaterialOut(MaterialIn):
     id: int
     display_fields: dict[str, Any] = Field(default_factory=dict)

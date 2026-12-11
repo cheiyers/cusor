@@ -70,6 +70,8 @@ button.chip.param { background: #eff6ff; color: #1e3a8a; border-color: #bfdbfe; 
 .table-scroll table { min-width: max-content; }
 .table-scroll th { position: sticky; top: 0; z-index: 1; }
 .pager { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.batch-bar { margin-top: 10px; padding-top: 10px; border-top: 1px solid #e5e7eb; }
+input[type="checkbox"] { min-width: 16px; width: 16px; height: 16px; }
 .nowrap { white-space: nowrap; }
 .source-grid { margin-top: 8px; }
 .formula-help {

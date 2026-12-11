@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.deps import DbDep
 from app.models import User, AuditLog, BomHeader, BomLine, Material
-from app.schemas import BomHeaderIn, BomHeaderOut, BomLineOut, FormulaTrialIn
+from app.schemas import BomBatchStatusIn, BomHeaderIn, BomHeaderOut, BomLineOut, FormulaTrialIn
 from app.security import ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER, require_roles
 from app.services.errors import FormulaError
 from app.services.formula_engine import evaluate_enable_condition, evaluate_formula, validate_formula_whitelist
@@ -130,30 +130,129 @@ def _header_source(existing: str, payload: BomHeaderIn, parent: Material | None)
     return dump_fields(fields)
 
 
+def _like(value) -> str | None:
+    text = str(value or "").strip()
+    return f"%{text}%" if text else None
+
+
+def _as_bool(value):
+    if value in (True, False):
+        return value
+    if value in ("true", "1", 1):
+        return True
+    if value in ("false", "0", 0):
+        return False
+    return None
+
+
+def _bom_json(key: str):
+    extracted = func.json_extract(BomHeader.source_fields, f'$."{key}"')
+    return case((func.json_valid(BomHeader.source_fields) == 1, extracted), else_=None)
+
+
+def _bom_query(filters: dict, *, include_lines: bool = False):
+    stmt = select(BomHeader).options(selectinload(BomHeader.parent_material)).order_by(BomHeader.id)
+    count_stmt = select(func.count()).select_from(BomHeader)
+    if include_lines:
+        stmt = stmt.options(selectinload(BomHeader.lines).selectinload(BomLine.child_material))
+    need_join = any(_like(filters.get(key)) for key in ("q", "parent_code", "parent_name", "spec"))
+    if need_join:
+        stmt = stmt.join(Material, Material.id == BomHeader.parent_material_id)
+        count_stmt = count_stmt.join(Material, Material.id == BomHeader.parent_material_id)
+    conditions = []
+    q = _like(filters.get("q"))
+    if q:
+        conditions.append(or_(Material.code.like(q), Material.name.like(q), BomHeader.version.like(q)))
+    parent_code = _like(filters.get("parent_code"))
+    if parent_code:
+        conditions.append(Material.code.like(parent_code))
+    parent_name = _like(filters.get("parent_name"))
+    if parent_name:
+        conditions.append(Material.name.like(parent_name))
+    spec = _like(filters.get("spec"))
+    if spec:
+        conditions.append(Material.spec.like(spec))
+    version = _like(filters.get("version"))
+    if version:
+        conditions.append(BomHeader.version.like(version))
+    remark = _like(filters.get("remark"))
+    if remark:
+        conditions.append(BomHeader.remark.like(remark))
+    status = str(filters.get("status") or "").strip()
+    if status:
+        values = [part.strip() for part in status.split(",") if part.strip()]
+        if len(values) == 1:
+            conditions.append(BomHeader.status == values[0])
+        elif values:
+            conditions.append(BomHeader.status.in_(values))
+    parametric = _as_bool(filters.get("is_parametric"))
+    if parametric is not None:
+        conditions.append(BomHeader.is_parametric.is_(parametric))
+    default = _as_bool(filters.get("is_default"))
+    if default is not None:
+        conditions.append(BomHeader.is_default.is_(default))
+    for key, param in (
+        ("使用状态", "use_status"),
+        ("审核状态", "audit_status"),
+        ("物料类型", "parent_type"),
+    ):
+        value = str(filters.get(param) or "").strip()
+        if value:
+            conditions.append(_bom_json(key) == value)
+    for key, param in (
+        ("组别代码", "group_code"),
+        ("发料仓库", "warehouse"),
+    ):
+        like = _like(filters.get(param))
+        if like:
+            conditions.append(_bom_json(key).like(like))
+    if conditions:
+        stmt = stmt.where(*conditions)
+        count_stmt = count_stmt.where(*conditions)
+    return stmt, count_stmt
+
+
 @router.get("")
 def list_boms(
     db: DbDep,
     user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
     q: str | None = Query(None, description="按母件物料号/名称/版本模糊搜索"),
+    parent_code: str | None = Query(None),
+    parent_name: str | None = Query(None),
+    spec: str | None = Query(None),
+    version: str | None = Query(None),
+    remark: str | None = Query(None),
     include_lines: bool = Query(False, description="是否返回BOM行，默认否以提升性能"),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     page: int | None = Query(None, ge=1),
     page_size: int | None = Query(None, ge=1, le=200),
     status: str | None = Query(None),
+    is_parametric: str | None = Query(None),
+    is_default: str | None = Query(None),
+    use_status: str | None = Query(None),
+    audit_status: str | None = Query(None),
+    group_code: str | None = Query(None),
+    parent_type: str | None = Query(None),
+    warehouse: str | None = Query(None),
 ):
-    stmt = select(BomHeader).options(selectinload(BomHeader.parent_material)).order_by(BomHeader.id)
-    count_stmt = select(func.count()).select_from(BomHeader)
-    if include_lines:
-        stmt = stmt.options(selectinload(BomHeader.lines).selectinload(BomLine.child_material))
-    if q:
-        like = f"%{q.strip()}%"
-        cond = or_(Material.code.like(like), Material.name.like(like), BomHeader.version.like(like))
-        stmt = stmt.join(Material, Material.id == BomHeader.parent_material_id).where(cond)
-        count_stmt = count_stmt.join(Material, Material.id == BomHeader.parent_material_id).where(cond)
-    if status:
-        stmt = stmt.where(BomHeader.status == status)
-        count_stmt = count_stmt.where(BomHeader.status == status)
+    filters = {
+        "q": q,
+        "parent_code": parent_code,
+        "parent_name": parent_name,
+        "spec": spec,
+        "version": version,
+        "remark": remark,
+        "status": status,
+        "is_parametric": is_parametric,
+        "is_default": is_default,
+        "use_status": use_status,
+        "audit_status": audit_status,
+        "group_code": group_code,
+        "parent_type": parent_type,
+        "warehouse": warehouse,
+    }
+    stmt, count_stmt = _bom_query(filters, include_lines=include_lines)
     if page is not None:
         size = page_size or 20
         total = db.scalar(count_stmt) or 0
@@ -177,6 +276,38 @@ def _load_bom(db: Session, bom_id: int) -> BomHeader | None:
             selectinload(BomHeader.lines).selectinload(BomLine.child_material),
         )
     ).first()
+
+
+@router.post("/batch-status")
+def batch_update_bom_status(
+    payload: BomBatchStatusIn,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_MASTER)),
+):
+    if payload.status not in ALLOWED_STATUSES:
+        raise HTTPException(400, "BOM 状态仅支持：草稿、生效、变更、停用、作废")
+    if payload.apply_filtered:
+        stmt, _count = _bom_query(payload.filters or {})
+        rows = list(db.scalars(stmt).unique().all())
+    else:
+        if not payload.ids:
+            raise HTTPException(400, "请先勾选 BOM")
+        rows = list(db.scalars(select(BomHeader).where(BomHeader.id.in_(payload.ids))).all())
+    for header in rows:
+        header.status = payload.status
+        if payload.status == "active" and header.is_default:
+            _clear_default(db, header.parent_material_id, except_id=header.id)
+    db.add(
+        AuditLog(
+            actor=user.username,
+            action="batch_status",
+            entity_type="bom",
+            entity_id=str(len(rows)),
+            detail=f"status={payload.status};count={len(rows)}",
+        )
+    )
+    db.commit()
+    return {"ok": True, "updated": len(rows), "status": payload.status}
 
 
 @router.get("/by-material/{material_id}", response_model=BomHeaderOut)
