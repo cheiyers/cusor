@@ -14,7 +14,8 @@
 
 启动前会先检测环境：
 
-- Python 3.10+（Windows 会依次尝试 `py -3` / `python` / `python3`）
+- Python 3.10+（Windows 会依次尝试 `py -3` / `python` / `python3`；若当前是 32 位且本机有 64 位 Python，会自动改用 64 位）
+- 登录令牌使用标准库实现，不再依赖需要编译的 `cryptography` 包，便于在 Windows 上直接安装预编译依赖
 - pip、venv
 - Node.js 18+ 与 npm
 

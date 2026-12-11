@@ -6,8 +6,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +23,8 @@ DEPS_DIR = BACKEND / ".deps"
 REQ_FILE = BACKEND / "requirements.txt"
 
 IMPORT_CHECK = (
-    "import fastapi, uvicorn, sqlalchemy, openpyxl, jose, passlib, "
-    "multipart, pydantic, bcrypt, cryptography"
+    "import fastapi, uvicorn, sqlalchemy, openpyxl, passlib, "
+    "multipart, pydantic, bcrypt"
 )
 
 
@@ -40,6 +42,39 @@ def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None) -> Non
     completed = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env)
     if completed.returncode != 0:
         fail(f"命令执行失败: {' '.join(cmd)}")
+
+
+def pip_install(exe: str, extra: list[str] | None = None) -> bool:
+    extra = extra or []
+    flags = ["--prefer-binary", "--disable-pip-version-check", "--upgrade"]
+    # SQLAlchemy declares greenlet on Windows, but this app only uses the sync engine.
+    # greenlet has no wheel for some 32-bit Python builds, so install SQLAlchemy without it.
+    sqlalchemy_cmd = [
+        exe,
+        "-m",
+        "pip",
+        "install",
+        *flags,
+        *extra,
+        "--no-deps",
+        "sqlalchemy==2.0.36",
+        "typing-extensions>=4.6.0",
+    ]
+    log(" ".join(sqlalchemy_cmd))
+    if subprocess.run(sqlalchemy_cmd).returncode != 0:
+        return False
+
+    filtered = STAMP_DIR / "requirements-runtime.txt"
+    STAMP_DIR.mkdir(parents=True, exist_ok=True)
+    lines = [
+        line
+        for line in REQ_FILE.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().lower().startswith("sqlalchemy")
+    ]
+    filtered.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cmd = [exe, "-m", "pip", "install", *flags, *extra, "-r", str(filtered)]
+    log(" ".join(cmd))
+    return subprocess.run(cmd).returncode == 0
 
 
 def which(name: str) -> str | None:
@@ -85,10 +120,95 @@ def python_ok(exe: str | Path, extra_path: Path | None = None) -> bool:
     return completed.returncode == 0
 
 
+def bitness(exe: str | None = None) -> int:
+    if exe is None or Path(exe).resolve() == Path(sys.executable).resolve():
+        return struct.calcsize("P") * 8
+    try:
+        out = subprocess.check_output(
+            [exe, "-c", "import struct; print(struct.calcsize('P') * 8)"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        return int(out.strip())
+    except Exception:
+        return 0
+
+
+def usable_python(exe: str) -> bool:
+    try:
+        out = subprocess.check_output(
+            [exe, "-c", "import sys; print(sys.version_info[0], sys.version_info[1])"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        )
+        major, minor = [int(x) for x in out.split()]
+        return (major, minor) >= (3, 10)
+    except Exception:
+        return False
+
+
+def find_64bit_python() -> str | None:
+    candidates: list[str] = []
+    if os.name == "nt":
+        try:
+            listed = subprocess.check_output(
+                ["py", "-0p"],
+                text=True,
+                stderr=subprocess.STDOUT,
+                errors="replace",
+                timeout=15,
+            )
+            candidates.extend(re.findall(r"[A-Za-z]:\\[^\r\n]*?python\.exe", listed, flags=re.I))
+        except Exception:
+            pass
+        roots = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")),
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")),
+        ]
+        for root in roots:
+            if not root.exists():
+                continue
+            candidates.extend(str(p) for p in root.glob("Python*/python.exe"))
+            candidates.extend(str(p) for p in root.glob("Python*/*/python.exe"))
+    for name in ("python", "python3"):
+        found = which(name)
+        if found:
+            candidates.append(found)
+
+    seen: set[str] = set()
+    for cand in candidates:
+        path = str(Path(cand))
+        key = path.lower()
+        if key in seen or not Path(path).exists():
+            continue
+        seen.add(key)
+        if usable_python(path) and bitness(path) == 64:
+            return path
+    return None
+
+
+def prefer_64bit_python() -> None:
+    if os.environ.get("BOM_LAUNCH_64") == "1":
+        return
+    if bitness() == 64:
+        return
+    chosen = find_64bit_python()
+    if not chosen:
+        log("当前是 32 位 Python，未找到可用的 64 位 Python，将继续使用当前解释器。")
+        return
+    log(f"当前是 32 位 Python，改用 64 位解释器: {chosen}")
+    env = os.environ.copy()
+    env["BOM_LAUNCH_64"] = "1"
+    raise SystemExit(subprocess.call([chosen, str(Path(__file__).resolve()), *sys.argv[1:]], env=env))
+
+
 def check_python() -> None:
     if sys.version_info < (3, 10):
         fail(f"Python 版本过低，需要 3.10+，当前 {sys.version.split()[0]}")
-    log(f"Python: {sys.executable} ({sys.version.split()[0]})")
+    log(f"Python: {sys.executable} ({sys.version.split()[0]}, {bitness()} 位)")
     pip = subprocess.run(
         [sys.executable, "-m", "pip", "--version"],
         stdout=subprocess.DEVNULL,
@@ -193,18 +313,11 @@ def ensure_backend(force: bool) -> tuple[str, dict]:
 
     log("虚拟环境不可用，改为安装到 backend/.deps ...")
     DEPS_DIR.mkdir(parents=True, exist_ok=True)
-    run(
-        [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "-r",
-            str(REQ_FILE),
-            "-t",
-            str(DEPS_DIR),
-        ]
-    )
+    if not pip_install(sys.executable, ["-t", str(DEPS_DIR)]):
+        hint = ""
+        if bitness() == 32:
+            hint = " 当前是 32 位 Python。如本机已安装 64 位 Python 3.10+，请把它加入 PATH 后重试。"
+        fail("后端依赖安装失败。请检查网络，或确认当前 Python 能安装预编译依赖包。" + hint)
     if not python_ok(sys.executable, DEPS_DIR):
         fail("后端依赖安装后仍无法导入。请检查网络或 pip 配置。")
     env["PYTHONPATH"] = str(DEPS_DIR) + os.pathsep + str(BACKEND)
@@ -213,8 +326,22 @@ def ensure_backend(force: bool) -> tuple[str, dict]:
     return sys.executable, env
 
 
+def venv_has_pip(exe: Path) -> bool:
+    if not exe.exists():
+        return False
+    completed = subprocess.run(
+        [str(exe), "-m", "pip", "--version"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return completed.returncode == 0
+
+
 def try_install_venv() -> str | None:
     venv_py = venv_python()
+    if venv_py.exists() and not venv_has_pip(venv_py):
+        log("已有虚拟环境缺少 pip，重新创建...")
+        shutil.rmtree(VENV_DIR, ignore_errors=True)
     if not venv_py.exists():
         log("创建本地虚拟环境 backend/.venv ...")
         created = subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)])
@@ -223,9 +350,7 @@ def try_install_venv() -> str | None:
             if VENV_DIR.exists():
                 shutil.rmtree(VENV_DIR, ignore_errors=True)
             return None
-    pip_cmd = [str(venv_py), "-m", "pip", "install", "-r", str(REQ_FILE)]
-    completed = subprocess.run(pip_cmd)
-    if completed.returncode != 0:
+    if not pip_install(str(venv_py)):
         log("虚拟环境内安装失败，将使用备用安装方式。")
         return None
     return str(venv_py)
@@ -314,6 +439,8 @@ def main() -> None:
     force = os.environ.get("FORCE_INSTALL", "0") == "1"
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
+
+    prefer_64bit_python()
 
     if args.check_only:
         check_only()
