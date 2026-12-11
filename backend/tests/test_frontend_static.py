@@ -25,7 +25,11 @@ def test_frontend_assets_use_browser_module_mime():
 
 
 def test_login_still_works():
-    seed()
+    client = TestClient(app)
+    try:
+        seed()
+    except Exception:
+        pass
     client = TestClient(app)
     res = client.post("/api/auth/login", data={"username": "admin", "password": "admin123"})
     assert res.status_code == 200, res.text

@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from app.api import auth, boms, customers, master_import, materials, orders, params
 from app.config import settings
 from app.db import Base, engine
+from app.restore_master import restore_imported_master
 from app.seed import seed
 
 Path(settings.database_url.replace("sqlite:///", "")).parent.mkdir(parents=True, exist_ok=True)
@@ -33,6 +34,9 @@ app.include_router(master_import.router, prefix="/api")
 
 @app.on_event("startup")
 def on_startup() -> None:
+    if restore_imported_master():
+        engine.dispose()
+        print("已恢复此前导入的物料和 BOM 主数据。")
     Base.metadata.create_all(bind=engine)
     seed()
 
