@@ -24,10 +24,12 @@ class MaterialIn(BaseModel):
     include_in_summary: bool = False
     status: str = "active"
     remark: str = ""
+    source_fields: dict[str, Any] = Field(default_factory=dict)
 
 
 class MaterialOut(MaterialIn):
     id: int
+    display_fields: dict[str, Any] = Field(default_factory=dict)
 
     class Config:
         from_attributes = True
@@ -65,6 +67,10 @@ class BomLineOut(BomLineIn):
     id: int
     child_material_code: str = ""
     child_material_name: str = ""
+    child_material_spec: str = ""
+    display_fields: dict[str, Any] = Field(default_factory=dict)
+    has_children: bool = False
+    child_bom_id: int | None = None
 
     class Config:
         from_attributes = True
@@ -85,12 +91,15 @@ class BomHeaderOut(BaseModel):
     id: int
     parent_material_id: int
     parent_material_code: str = ""
+    parent_material_name: str = ""
     is_parametric: bool
     version: str
     effective_date: Optional[date]
     status: str
+    status_label: str = ""
     is_default: bool
     remark: str
+    display_fields: dict[str, Any] = Field(default_factory=dict)
     lines: list[BomLineOut] = Field(default_factory=list)
 
     class Config:

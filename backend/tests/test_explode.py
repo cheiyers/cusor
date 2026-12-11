@@ -56,6 +56,7 @@ def test_standard_multilevel_and_summary():
     persist_explosion(db, line, result)
     db.commit()
     assert line.status == "success"
+    db.close()
 
 
 def test_parametric_condition():
@@ -111,3 +112,4 @@ def test_parametric_condition():
     assert active["SHEET"].quantity == 6
     assert active["SS"].skipped is False
     assert active["AL"].skipped is True
+    db.close()

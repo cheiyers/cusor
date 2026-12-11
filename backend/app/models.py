@@ -50,6 +50,7 @@ class Material(Base):
     include_in_summary: Mapped[bool] = mapped_column(Boolean, default=False)
     status: Mapped[str] = mapped_column(String(32), default="active")
     remark: Mapped[str] = mapped_column(Text, default="")
+    source_fields: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -80,10 +81,11 @@ class BomHeader(Base):
     is_parametric: Mapped[bool] = mapped_column(Boolean, default=False)
     version: Mapped[str] = mapped_column(String(32), default="V1")
     effective_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
-    # draft / active / inactive
+    # draft / active / changing / inactive / obsolete
     status: Mapped[str] = mapped_column(String(32), default="draft")
     is_default: Mapped[bool] = mapped_column(Boolean, default=False)
     remark: Mapped[str] = mapped_column(Text, default="")
+    source_fields: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -106,6 +108,7 @@ class BomLine(Base):
     qty_formula: Mapped[str] = mapped_column(Text, default="")
     enable_formula: Mapped[str] = mapped_column(Text, default="")
     remark: Mapped[str] = mapped_column(Text, default="")
+    source_fields: Mapped[str] = mapped_column(Text, default="")
 
     header: Mapped[BomHeader] = relationship("BomHeader", back_populates="lines")
     child_material: Mapped[Material] = relationship("Material", foreign_keys=[child_material_id])

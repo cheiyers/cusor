@@ -8,6 +8,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+import json
+
 from openpyxl import load_workbook
 from sqlalchemy import delete, select
 
@@ -15,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.db import Base, SessionLocal, engine  # noqa: E402
+from app.schema_migrate import ensure_schema  # noqa: E402
+from app.source_fields import MATERIAL_HEADERS, cell_text  # noqa: E402
 from app.models import (  # noqa: E402
     BomHeader,
     BomLine,
@@ -26,6 +30,46 @@ from app.models import (  # noqa: E402
     RequirementSummaryLine,
     SalesOrder,
 )
+
+
+BOM_SOURCE_HEADERS = [
+    "组别代码",
+    "BOM单号",
+    "组件父阶",
+    "顺序号",
+    "物料代码",
+    "物料名称",
+    "规格型号",
+    "物料类型",
+    "辅助属性",
+    "基本单位",
+    "基本用量",
+    "单位",
+    "用量",
+    "费用",
+    "损耗率",
+    "使用状态",
+    "发料仓库",
+    "备注",
+    "审核状态",
+    "1级组件子阶",
+    "2级组件子阶",
+    "3级组件子阶",
+    "4级组件子阶",
+    "5级组件子阶",
+    "6级组件子阶",
+    "7级组件子阶",
+    "层级深度",
+    "是否含下级",
+    "死循环",
+]
+
+
+def row_fields(headers: list[str], row: tuple) -> dict:
+    data = {}
+    for idx, name in enumerate(headers):
+        data[name] = cell_text(row[idx] if idx < len(row) else None)
+    return data
 
 
 def map_material_type(attr: str | None, is_bom_parent: bool) -> tuple[str, bool, bool]:
@@ -73,8 +117,8 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
     parent_codes: set[str] = set()
     # bom_no -> meta for header
     bom_meta: dict[str, dict] = {}
-    # bom_no -> list of child tuples (line_no, child_code, qty, remark)
-    bom_children: dict[str, list[tuple[int, str, float, str]]] = defaultdict(list)
+    # bom_no -> list of child tuples (line_no, child_code, qty, remark, source_fields)
+    bom_children: dict[str, list[tuple[int, str, float, str, str]]] = defaultdict(list)
     parent_of_bom: dict[str, str] = {}
 
     for row in bom_ws.iter_rows(min_row=2, values_only=True):
@@ -106,6 +150,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
                 "use_status": str(use_status) if use_status else "",
                 "audit": str(audit) if audit else "",
                 "remark": str(remark) if remark else "",
+                "source_fields": json.dumps(row_fields(BOM_SOURCE_HEADERS, row), ensure_ascii=False),
             }
             continue
 
@@ -119,7 +164,9 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
             q = float(qty)
         except (TypeError, ValueError):
             q = 0.0
-        bom_children[bom_no].append((line_no, mat, q, str(remark) if remark else ""))
+        bom_children[bom_no].append(
+            (line_no, mat, q, str(remark) if remark else "", json.dumps(row_fields(BOM_SOURCE_HEADERS, row), ensure_ascii=False))
+        )
 
     print(f"  BOM headers: {len(bom_meta)}, parents: {len(parent_codes)}, child lines: {sum(len(v) for v in bom_children.values())}")
 
@@ -150,6 +197,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
                 "include_in_summary": summary if mtype != "raw" else True,
                 "status": "active",
                 "remark": str(row[17] or ""),
+                "source_fields": json.dumps(row_fields(MATERIAL_HEADERS, row), ensure_ascii=False),
             }
         )
     # ensure all parent/child codes exist (already verified, but safe)
@@ -158,6 +206,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
     wb.close()
 
     Base.metadata.create_all(bind=engine)
+    ensure_schema()
     db = SessionLocal()
     try:
         if replace:
@@ -199,7 +248,14 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
                 continue
             is_default = bom_no in default_bom
             # 默认 BOM 必须 active，否则无法被展开引擎选中
-            status = "active" if is_default or meta["use_status"] != "未使用" else "inactive"
+            if meta["use_status"] == "未使用" and not is_default:
+                status = "inactive"
+            elif meta["audit"] == "未审核" and not is_default:
+                status = "changing"
+            elif is_default or meta["use_status"] != "未使用":
+                status = "active"
+            else:
+                status = "inactive"
             headers.append(
                 {
                     "parent_material_id": pid,
@@ -209,6 +265,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
                     "status": status,
                     "is_default": is_default,
                     "remark": meta["remark"] or meta["name"],
+                    "source_fields": meta.get("source_fields") or "",
                 }
             )
         db.bulk_insert_mappings(BomHeader, headers)
@@ -230,7 +287,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
             if not hid:
                 skipped += len(children)
                 continue
-            for line_no, child_code, qty, remark in children:
+            for line_no, child_code, qty, remark, source in children:
                 cid = code_to_id.get(child_code)
                 if not cid:
                     skipped += 1
@@ -245,6 +302,7 @@ def import_xlsx(path: Path, *, replace: bool = True) -> dict:
                         "qty_formula": "",
                         "enable_formula": "",
                         "remark": remark,
+                        "source_fields": source,
                     }
                 )
                 if len(lines) >= 5000:

@@ -76,7 +76,12 @@ export const api = {
     return res.json()
   },
   materials: {
-    list: (q = '', limit = 100) => request(`/materials?limit=${limit}&q=${encodeURIComponent(q || '')}`),
+    list: async (q = '', limit = 100) => {
+      const data = await request(`/materials?limit=${limit}&q=${encodeURIComponent(q || '')}`)
+      return Array.isArray(data) ? data : (data.items || [])
+    },
+    page: (q = '', page = 1, pageSize = 20) =>
+      request(`/materials?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}`),
     create: (data) => request('/materials', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/materials/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     remove: (id) => request(`/materials/${id}`, { method: 'DELETE' }),
@@ -86,9 +91,15 @@ export const api = {
     create: (data) => request('/params', { method: 'POST', body: JSON.stringify(data) }),
   },
   boms: {
-    list: (q = '', limit = 50, includeLines = false) =>
-      request(`/boms?limit=${limit}&include_lines=${includeLines}&q=${encodeURIComponent(q || '')}`),
+    list: async (q = '', limit = 50, includeLines = false) => {
+      const data = await request(`/boms?limit=${limit}&include_lines=${includeLines}&q=${encodeURIComponent(q || '')}`)
+      return Array.isArray(data) ? data : (data.items || [])
+    },
+    page: (q = '', page = 1, pageSize = 20, status = '') =>
+      request(`/boms?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}${status ? `&status=${encodeURIComponent(status)}` : ''}`),
     get: (id) => request(`/boms/${id}`),
+    tree: (id) => request(`/boms/${id}/tree`),
+    byMaterial: (materialId) => request(`/boms/by-material/${materialId}`),
     create: (data) => request('/boms', { method: 'POST', body: JSON.stringify(data) }),
     update: (id, data) => request(`/boms/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
     remove: (id) => request(`/boms/${id}`, { method: 'DELETE' }),

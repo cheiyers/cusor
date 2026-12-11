@@ -43,3 +43,4 @@ def test_mark_stale_clears_snapshot(tmp_path):
     assert line.status == "stale"
     assert line.snapshot is None
     db.commit()
+    db.close()
