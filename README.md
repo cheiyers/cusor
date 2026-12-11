@@ -12,6 +12,24 @@
 
 **可以。** 用一键脚本把前端打进后端，监听 `0.0.0.0:8000`，同一局域网用 `http://你的电脑IP:8000` 访问。
 
+启动前会先检测环境：
+
+- Python 3.10+（Windows 会依次尝试 `py -3` / `python` / `python3`）
+- pip、venv
+- Node.js 18+ 与 npm
+
+依赖策略：
+
+- 后端安装到 `backend/.venv`，只在首次或 `requirements.txt` 变更时下载
+- 前端 `npm install` 只在首次或 `package.json` / lock 变更时执行
+- 前端构建只在源码变更时重新执行
+- 如需强制重装：`FORCE_INSTALL=1`
+
+也可先只做环境检查、不启动服务：
+
+- Windows：`check-env.bat`
+- macOS / Linux：`./check-env.sh`
+
 ### Windows
 
 双击或在项目根目录执行：
@@ -23,7 +41,7 @@ start.bat
 ### macOS / Linux
 
 ```bash
-chmod +x start.sh
+chmod +x start.sh check-env.sh
 ./start.sh
 ```
 
