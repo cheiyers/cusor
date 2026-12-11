@@ -133,8 +133,10 @@ export const api = {
   },
   orders: {
     list: () => request('/orders'),
-    lines: (q = '', page = 1, pageSize = 20) =>
-      request(`/orders/lines?page=${page}&page_size=${pageSize}&q=${encodeURIComponent(q || '')}`),
+    lines: (filters = {}, page = 1, pageSize = 20) =>
+      request(`/orders/lines?${queryString({ ...(typeof filters === 'string' ? { q: filters } : filters), page, page_size: pageSize })}`),
+    batchConfirm: (data) => request('/orders/batch-confirm', { method: 'POST', body: JSON.stringify(data) }),
+    batchDelete: (data) => request('/orders/batch-delete', { method: 'POST', body: JSON.stringify(data) }),
     fields: () => request('/orders/fields'),
     addField: (data) => request('/orders/fields', { method: 'POST', body: JSON.stringify(data) }),
     updateField: (id, data) => request(`/orders/fields/${id}`, { method: 'PUT', body: JSON.stringify(data) }),

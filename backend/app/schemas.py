@@ -264,6 +264,13 @@ class OrderFieldOut(BaseModel):
         from_attributes = True
 
 
+class OrderBatchIn(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    line_ids: list[int] = Field(default_factory=list)
+    apply_filtered: bool = False
+    filters: dict[str, Any] = Field(default_factory=dict)
+
+
 class ConfirmIn(BaseModel):
     line_ids: Optional[list[int]] = None
 

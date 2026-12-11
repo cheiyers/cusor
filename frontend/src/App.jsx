@@ -1070,7 +1070,13 @@ function OrdersPage() {
   const [listFields, setListFields] = useState([])
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
-  const [q, setQ] = useState('')
+  const emptyOrderFilters = {
+    q: '', order_no: '', customer_order_no: '', customer_name: '', project_name: '',
+    material_code: '', customer_material_code: '', product_name: '', spec: '', unit: '',
+    param_raw: '', order_date: '', source_sheet: '', source: '', status: '', line_status: '',
+  }
+  const [filters, setFilters] = useState(emptyOrderFilters)
+  const [selected, setSelected] = useState([])
   const pageSize = 20
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
@@ -1084,8 +1090,8 @@ function OrdersPage() {
 
   const formFields = fields.filter((f) => f.enabled && f.show_in_form)
 
-  async function load(nextPage = page, keyword = q) {
-    const data = await api.orders.lines(keyword, nextPage, pageSize)
+  async function load(nextPage = page, nextFilters = filters) {
+    const data = await api.orders.lines(nextFilters, nextPage, pageSize)
     setRows(data.items || [])
     setTotal(data.total || 0)
     setPage(data.page || nextPage)
@@ -1095,7 +1101,34 @@ function OrdersPage() {
     setTemplates(await api.templates.list())
     setLines((prev) => (prev.length ? prev : [emptyOrderLine(defs.filter((f) => f.enabled && f.show_in_form))]))
   }
-  useEffect(() => { load(1, '').catch((e) => setError(e.message)) }, [])
+  useEffect(() => { load(1, emptyOrderFilters).catch((e) => setError(e.message)) }, [])
+  function toggleOne(id) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  }
+  function togglePage() {
+    const ids = rows.map((r) => r.id)
+    const allOn = ids.length > 0 && ids.every((id) => selected.includes(id))
+    setSelected((prev) => (allOn ? prev.filter((id) => !ids.includes(id)) : [...new Set([...prev, ...ids])]))
+  }
+  async function applyBatch(action, applyFiltered) {
+    setError(''); setMsg('')
+    if (!applyFiltered && !selected.length) {
+      setError('请先勾选订单行')
+      return
+    }
+    const orderCount = applyFiltered ? total : new Set(rows.filter((r) => selected.includes(r.id)).map((r) => r.order_id)).size
+    const label = action === 'delete' ? '删除' : '确认计算'
+    if (!window.confirm(applyFiltered ? `确认按当前筛选结果批量${label}？当前筛选共 ${total} 行，会处理这些行所属的整张订单。` : `确认对所选记录批量${label}？会处理所选行所属的整张订单。`)) return
+    try {
+      const payload = { line_ids: selected, apply_filtered: applyFiltered, filters }
+      const res = action === 'delete' ? await api.orders.batchDelete(payload) : await api.orders.batchConfirm(payload)
+      if (action === 'delete') setMsg(`已批量删除 ${res.deleted} 张订单`)
+      else setMsg(`已批量确认 ${res.confirmed} 张订单${res.failed?.length ? `，失败 ${res.failed.length} 张` : ''}`)
+      setSelected([])
+      await load(1, filters)
+    } catch (err) { setError(err.message) }
+    void orderCount
+  }
 
   function setLineValue(index, field, value) {
     setLines((prev) => prev.map((line, i) => {
@@ -1136,7 +1169,7 @@ function OrdersPage() {
       })
       setMsg('已创建待确认订单')
       setLines([emptyOrderLine(formFields)])
-      await load(1, q)
+      await load(1, filters)
     } catch (err) { setError(err.message) }
   }
 
@@ -1147,7 +1180,7 @@ function OrdersPage() {
     try {
       await api.orders.importFile(file, mode, templateId || null)
       setMsg('导入完成，订单已进入待确认')
-      await load(1, q)
+      await load(1, filters)
     } catch (err) { setError(err.message) }
   }
 
@@ -1157,7 +1190,7 @@ function OrdersPage() {
     try {
       await api.orders.addField({ label: newField.trim() })
       setNewField('')
-      await load(page, q)
+      await load(page, filters)
     } catch (err) { setError(err.message) }
   }
 
@@ -1168,14 +1201,14 @@ function OrdersPage() {
     }
     try {
       await api.orders.removeField(field.id)
-      await load(page, q)
+      await load(page, filters)
     } catch (err) { setError(err.message) }
   }
 
   async function restoreField(field) {
     try {
       await api.orders.updateField(field.id, { enabled: true, show_in_list: true, show_in_form: true })
-      await load(page, q)
+      await load(page, filters)
     } catch (err) { setError(err.message) }
   }
 
@@ -1264,14 +1297,69 @@ function OrdersPage() {
       {msg && <p className="ok">{msg}</p>}
       <div className="card">
         <h2>订单列表</h2>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); load(1, q).catch((err) => setError(err.message)) }}>
-          <label>查询<input value={q} onChange={(e) => setQ(e.target.value)} placeholder="订单号/客户/物料/项目" /></label>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+          <label>综合查询<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="订单号/客户/物料/项目" /></label>
+          <label>系统单号<input value={filters.order_no} onChange={(e) => setFilters({ ...filters, order_no: e.target.value })} /></label>
+          <label>订单号<input value={filters.customer_order_no} onChange={(e) => setFilters({ ...filters, customer_order_no: e.target.value })} /></label>
+          <label>客户名称<input value={filters.customer_name} onChange={(e) => setFilters({ ...filters, customer_name: e.target.value })} /></label>
+          <label>项目名称<input value={filters.project_name} onChange={(e) => setFilters({ ...filters, project_name: e.target.value })} /></label>
+          <label>日期<input value={filters.order_date} onChange={(e) => setFilters({ ...filters, order_date: e.target.value })} /></label>
+          <label>HL物料号<input value={filters.material_code} onChange={(e) => setFilters({ ...filters, material_code: e.target.value })} /></label>
+          <label>客户物料号<input value={filters.customer_material_code} onChange={(e) => setFilters({ ...filters, customer_material_code: e.target.value })} /></label>
+          <label>产品名称<input value={filters.product_name} onChange={(e) => setFilters({ ...filters, product_name: e.target.value })} /></label>
+          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+          <label>单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
+          <label>参数<input value={filters.param_raw} onChange={(e) => setFilters({ ...filters, param_raw: e.target.value })} /></label>
+          <label>来源表<input value={filters.source_sheet} onChange={(e) => setFilters({ ...filters, source_sheet: e.target.value })} /></label>
+          <label>来源
+            <select value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })}>
+              <option value="">全部</option>
+              <option value="manual">手工</option>
+              <option value="standard_import">标准导入</option>
+              <option value="mapped_import">映射导入</option>
+            </select>
+          </label>
+          <label>订单状态
+            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="draft_pending">待确认</option>
+              <option value="calc_all_success">全部成功</option>
+              <option value="calc_partial">部分成功</option>
+              <option value="calc_all_failed">全部失败</option>
+              <option value="pending_recalc">待重算</option>
+              <option value="draft_pending,pending_recalc">待确认或待重算</option>
+            </select>
+          </label>
+          <label>行状态
+            <select value={filters.line_status} onChange={(e) => setFilters({ ...filters, line_status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="pending">待确认</option>
+              <option value="invalid">校验失败</option>
+              <option value="success">成功</option>
+              <option value="failed">失败</option>
+              <option value="stale">待重算</option>
+              <option value="failed,invalid">失败或校验失败</option>
+            </select>
+          </label>
           <button type="submit" className="secondary">查询</button>
+          <button type="button" className="secondary" onClick={() => { setFilters(emptyOrderFilters); setSelected([]); load(1, emptyOrderFilters).catch((err) => setError(err.message)) }}>重置</button>
         </form>
+        {canEdit && (
+          <div className="row batch-bar">
+            <span className="muted">已选 {selected.length} 行</span>
+            <button type="button" className="edit" onClick={() => applyBatch('confirm', false)}>批量确认所选</button>
+            <button type="button" className="secondary" onClick={() => applyBatch('confirm', true)}>按筛选结果确认</button>
+            <button type="button" className="danger" onClick={() => applyBatch('delete', false)}>批量删除所选</button>
+            <button type="button" className="danger" onClick={() => applyBatch('delete', true)}>按筛选结果删除</button>
+            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
+            <span className="muted">批量确认或删除会处理所选行所属的整张订单</span>
+          </div>
+        )}
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
+                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
                 <th>系统单号</th>
                 {listFields.map((f) => <th key={f.key}>{f.label}</th>)}
                 <th>状态</th>
@@ -1281,6 +1369,7 @@ function OrdersPage() {
             <tbody>
               {rows.map((o) => (
                 <tr key={o.id}>
+                  {canEdit && <td><input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggleOne(o.id)} /></td>}
                   <td>{o.order_no}</td>
                   {listFields.map((f) => <td key={f.key}>{fieldText((o.display_fields || {})[f.label])}</td>)}
                   <td><span className={`badge ${String(o.status).includes('success') ? 'success' : String(o.status).includes('fail') ? 'failed' : 'pending'}`}>{o.status}</span></td>
@@ -1290,7 +1379,7 @@ function OrdersPage() {
             </tbody>
           </table>
         </div>
-        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, q).catch((e) => setError(e.message))} />
+        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, filters).catch((e) => setError(e.message))} />
       </div>
     </div>
   )

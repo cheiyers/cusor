@@ -23,6 +23,7 @@ from app.models import (
 )
 from app.schemas import (
     ConfirmIn,
+    OrderBatchIn,
     OrderFieldIn,
     OrderFieldOut,
     OrderFieldUpdate,
@@ -194,31 +195,131 @@ def delete_order_field(
     return {"ok": True}
 
 
+def _like(value) -> str | None:
+    text = str(value or "").strip()
+    return f"%{text}%" if text else None
+
+
+def order_line_conditions(filters: dict) -> list:
+    conditions = []
+    keyword = _like(filters.get("q"))
+    if keyword:
+        conditions.append(
+            or_(
+                SalesOrder.order_no.like(keyword),
+                SalesOrder.customer_order_no.like(keyword),
+                SalesOrder.customer_name.like(keyword),
+                SalesOrder.project_name.like(keyword),
+                OrderLine.material_code.like(keyword),
+                OrderLine.product_name.like(keyword),
+                OrderLine.spec.like(keyword),
+                OrderLine.extra_fields.like(keyword),
+            )
+        )
+    for key, column in (
+        ("order_no", SalesOrder.order_no),
+        ("customer_order_no", SalesOrder.customer_order_no),
+        ("customer_name", SalesOrder.customer_name),
+        ("project_name", SalesOrder.project_name),
+        ("source_sheet", SalesOrder.source_sheet),
+        ("order_date", SalesOrder.order_date),
+        ("source", SalesOrder.source),
+        ("material_code", OrderLine.material_code),
+        ("customer_material_code", OrderLine.customer_material_code),
+        ("product_name", OrderLine.product_name),
+        ("spec", OrderLine.spec),
+        ("unit", OrderLine.unit),
+        ("param_raw", OrderLine.param_raw),
+    ):
+        like = _like(filters.get(key))
+        if like:
+            conditions.append(column.like(like))
+    status = str(filters.get("status") or "").strip()
+    if status:
+        values = [part.strip() for part in status.split(",") if part.strip()]
+        if len(values) == 1:
+            conditions.append(SalesOrder.status == values[0])
+        elif values:
+            conditions.append(SalesOrder.status.in_(values))
+    line_status = str(filters.get("line_status") or "").strip()
+    if line_status:
+        values = [part.strip() for part in line_status.split(",") if part.strip()]
+        if len(values) == 1:
+            conditions.append(OrderLine.status == values[0])
+        elif values:
+            conditions.append(OrderLine.status.in_(values))
+    return conditions
+
+
+def _filtered_order_lines(filters: dict):
+    stmt = select(OrderLine, SalesOrder).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
+    count_stmt = select(func.count()).select_from(OrderLine).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
+    conditions = order_line_conditions(filters or {})
+    if conditions:
+        stmt = stmt.where(*conditions)
+        count_stmt = count_stmt.where(*conditions)
+    return stmt, count_stmt
+
+
+def _order_ids_for_batch(db: DbDep, payload: OrderBatchIn) -> list[int]:
+    if payload.apply_filtered:
+        stmt, _count = _filtered_order_lines(payload.filters or {})
+        matched = list(dict.fromkeys(order.id for _line, order in db.execute(stmt).all()))
+        if not matched:
+            raise HTTPException(400, "当前筛选没有可处理的订单")
+        return matched
+    ids = list(payload.ids or [])
+    if payload.line_ids:
+        rows = db.scalars(select(OrderLine.order_id).where(OrderLine.id.in_(payload.line_ids))).all()
+        ids.extend(rows)
+    unique = list(dict.fromkeys(int(i) for i in ids if i))
+    if not unique:
+        raise HTTPException(400, "请先勾选订单")
+    return unique
+
+
 @router.get("/lines")
 def list_order_lines(
     db: DbDep,
     user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
     q: str | None = Query(None),
+    order_no: str | None = Query(None),
+    customer_order_no: str | None = Query(None),
+    customer_name: str | None = Query(None),
+    project_name: str | None = Query(None),
+    source_sheet: str | None = Query(None),
+    order_date: str | None = Query(None),
+    source: str | None = Query(None),
+    material_code: str | None = Query(None),
+    customer_material_code: str | None = Query(None),
+    product_name: str | None = Query(None),
+    spec: str | None = Query(None),
+    unit: str | None = Query(None),
+    param_raw: str | None = Query(None),
+    status: str | None = Query(None),
+    line_status: str | None = Query(None),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=200),
 ):
-    stmt = select(OrderLine, SalesOrder).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
-    count_stmt = select(func.count()).select_from(OrderLine).join(SalesOrder, SalesOrder.id == OrderLine.order_id)
-    keyword = (q or "").strip()
-    if keyword:
-        like = f"%{keyword}%"
-        cond = or_(
-            SalesOrder.order_no.like(like),
-            SalesOrder.customer_order_no.like(like),
-            SalesOrder.customer_name.like(like),
-            SalesOrder.project_name.like(like),
-            OrderLine.material_code.like(like),
-            OrderLine.product_name.like(like),
-            OrderLine.spec.like(like),
-            OrderLine.extra_fields.like(like),
-        )
-        stmt = stmt.where(cond)
-        count_stmt = count_stmt.where(cond)
+    filters = {
+        "q": q,
+        "order_no": order_no,
+        "customer_order_no": customer_order_no,
+        "customer_name": customer_name,
+        "project_name": project_name,
+        "source_sheet": source_sheet,
+        "order_date": order_date,
+        "source": source,
+        "material_code": material_code,
+        "customer_material_code": customer_material_code,
+        "product_name": product_name,
+        "spec": spec,
+        "unit": unit,
+        "param_raw": param_raw,
+        "status": status,
+        "line_status": line_status,
+    }
+    stmt, count_stmt = _filtered_order_lines(filters)
     total = db.scalar(count_stmt) or 0
     rows = db.execute(
         stmt.order_by(SalesOrder.id.desc(), OrderLine.line_no, OrderLine.id)
@@ -246,6 +347,74 @@ def list_order_lines(
     ]
     db.commit()
     return {"items": items, "total": total, "page": page, "page_size": page_size, "fields": fields}
+
+
+@router.post("/batch-confirm")
+def batch_confirm_orders(
+    payload: OrderBatchIn,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_CLERK, ROLE_MASTER)),
+):
+    order_ids = _order_ids_for_batch(db, payload)
+    confirmed = 0
+    failed = []
+    for order_id in order_ids:
+        order = _load_order(db, order_id)
+        try:
+            confirm_and_calculate(db, order, actor=user.username, line_ids=None)
+            confirmed += 1
+        except ValueError as exc:
+            failed.append({"id": order_id, "order_no": order.order_no, "reason": str(exc)})
+    db.add(
+        AuditLog(
+            actor=user.username,
+            action="batch_confirm",
+            entity_type="sales_order",
+            entity_id=str(len(order_ids)),
+            detail=f"confirmed={confirmed};failed={len(failed)}",
+        )
+    )
+    db.commit()
+    return {"ok": True, "selected": len(order_ids), "confirmed": confirmed, "failed": failed}
+
+
+@router.post("/batch-delete")
+def batch_delete_orders(
+    payload: OrderBatchIn,
+    db: DbDep,
+    user: User = Depends(require_roles(ROLE_CLERK, ROLE_MASTER)),
+):
+    order_ids = _order_ids_for_batch(db, payload)
+    deleted = 0
+    for order_id in order_ids:
+        order = db.scalars(
+            select(SalesOrder)
+            .where(SalesOrder.id == order_id)
+            .options(
+                selectinload(SalesOrder.lines).selectinload(OrderLine.params),
+                selectinload(SalesOrder.lines)
+                .selectinload(OrderLine.snapshot)
+                .selectinload(RequirementSnapshot.details),
+                selectinload(SalesOrder.lines)
+                .selectinload(OrderLine.snapshot)
+                .selectinload(RequirementSnapshot.summary_lines),
+            )
+        ).first()
+        if not order:
+            continue
+        db.delete(order)
+        deleted += 1
+    db.add(
+        AuditLog(
+            actor=user.username,
+            action="batch_delete",
+            entity_type="sales_order",
+            entity_id=str(deleted),
+            detail=f"deleted={deleted}",
+        )
+    )
+    db.commit()
+    return {"ok": True, "deleted": deleted}
 
 
 @router.get("/summary/aggregate", response_model=list[RequirementSummaryOut])
