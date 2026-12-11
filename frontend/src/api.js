@@ -49,13 +49,30 @@ async function request(path, options = {}) {
 
 export const api = {
   login: async (username, password) => {
-    const body = new URLSearchParams({ username, password })
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+    const body = new URLSearchParams({
+      username: String(username || '').trim(),
+      password: String(password || ''),
     })
-    if (!res.ok) throw new Error('登录失败')
+    let res
+    try {
+      res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      })
+    } catch {
+      throw new Error('无法连接登录接口，请确认服务已在当前地址启动')
+    }
+    if (!res.ok) {
+      let detail = '登录失败'
+      try {
+        const data = await res.json()
+        if (typeof data.detail === 'string') detail = data.detail
+      } catch {
+        /* keep default */
+      }
+      throw new Error(detail)
+    }
     return res.json()
   },
   materials: {
