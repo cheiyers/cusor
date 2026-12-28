@@ -1,46 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Link, Navigate, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { api, clearAuth, getProfile, getToken, setAuth } from './api'
 import './App.css'
 
-function Login() {
-  const nav = useNavigate()
-  const [username, setUsername] = useState('clerk')
-  const [password, setPassword] = useState('clerk123')
-  const [error, setError] = useState('')
-  async function onSubmit(e) {
-    e.preventDefault()
-    setError('')
-    try {
-      const data = await api.login(username, password)
-      setAuth(data.access_token, data)
-      nav('/')
-    } catch (err) {
-      setError(err.message)
-    }
-  }
-  return (
-    <div className="login-wrap">
-      <form className="card login-card" onSubmit={onSubmit}>
-        <h2>订单 BOM 物料需求系统</h2>
-        <p className="muted">本地账号：admin/admin123 · clerk/clerk123 · viewer/viewer123</p>
-        <div className="row">
-          <label>用户名<input value={username} onChange={(e) => setUsername(e.target.value)} /></label>
-          <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-        </div>
-        {error && <p className="error">{error}</p>}
-        <p><button type="submit">登录</button></p>
-      </form>
-    </div>
-  )
-}
-
 function Shell({ children }) {
   const profile = getProfile()
-  const nav = useNavigate()
   const path = location.pathname
   const links = [
-    ['/', '订单'],
+    ['/', '首页'],
+    ['/orders', '订单'],
     ['/materials', '物料'],
     ['/params', '参数字典'],
     ['/boms', 'BOM'],
@@ -60,7 +28,7 @@ function Shell({ children }) {
             className="linkish"
             onClick={() => {
               clearAuth()
-              nav('/login')
+              window.location.assign('/')
             }}
           >
             退出 ({profile.username}/{profile.role})
@@ -96,6 +64,433 @@ const BOM_LINE_HEADERS = [
 ]
 
 const STATUS_LABEL = { draft: '草稿', active: '生效', changing: '变更', inactive: '停用', obsolete: '作废' }
+const ORDER_STATUS_LABEL = {
+  draft_pending: '待确认',
+  calculating: '计算中',
+  calc_all_success: '全部成功',
+  calc_partial: '部分成功',
+  calc_all_failed: '全部失败',
+  pending_recalc: '待重算',
+}
+const FLOW_STEPS = [
+  ['login', '登录'],
+  ['master', '核对主数据'],
+  ['order', '录入订单'],
+  ['confirm', '确认计算'],
+  ['result', '查看需求'],
+]
+
+function downloadOrderFile(orderId, kind, filename) {
+  const token = getToken()
+  return fetch(`/api/orders/${orderId}/export/${kind}`, { headers: { Authorization: `Bearer ${token}` } })
+    .then((r) => r.blob())
+    .then((b) => {
+      const url = URL.createObjectURL(b)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = filename
+      a.click()
+    })
+}
+
+function HomeRoute() {
+  const [ready, setReady] = useState(0)
+  if (!getToken()) return <HomePage key={`guest-${ready}`} onAuthed={() => setReady((n) => n + 1)} />
+  return <RequireAuth><HomePage key={`user-${ready}`} /></RequireAuth>
+}
+
+function HomePage({ onAuthed }) {
+  const loggedIn = Boolean(getToken())
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data' || profile.role === 'order_clerk'
+  const isMaster = profile.role === 'master_data'
+  const [username, setUsername] = useState('clerk')
+  const [password, setPassword] = useState('clerk123')
+  const [loginError, setLoginError] = useState('')
+  const [step, setStep] = useState(loggedIn ? 'master' : 'login')
+  const [overview, setOverview] = useState(null)
+  const [pending, setPending] = useState([])
+  const [orderKind, setOrderKind] = useState('standard')
+  const [header, setHeader] = useState({ customer_order_no: '', customer_name: '', order_date: '', project_name: '' })
+  const [line, setLine] = useState({ material_code: '', quantity: 1, param_raw: '' })
+  const [materialInfo, setMaterialInfo] = useState(null)
+  const [bomInfo, setBomInfo] = useState(null)
+  const [file, setFile] = useState(null)
+  const [order, setOrder] = useState(null)
+  const [details, setDetails] = useState([])
+  const [summary, setSummary] = useState([])
+  const [includeSemi, setIncludeSemi] = useState(false)
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+
+  async function login(e) {
+    e.preventDefault()
+    setLoginError('')
+    try {
+      const data = await api.login(username, password)
+      setAuth(data.access_token, data)
+      onAuthed?.()
+      setStep('master')
+    } catch (err) {
+      setLoginError(err.message)
+    }
+  }
+
+  async function loadOverview() {
+    const [materials, boms, params, lines] = await Promise.all([
+      api.materials.page({}, 1, 1),
+      api.boms.page({}, 1, 1),
+      api.params.list(),
+      api.orders.lines({ status: 'draft_pending,pending_recalc' }, 1, 8),
+    ])
+    setOverview({
+      materials: materials.total || 0,
+      boms: boms.total || 0,
+      params: params.length || 0,
+      paramNames: params.map((p) => p.name || p.code).filter(Boolean),
+    })
+    setPending(lines.items || [])
+  }
+
+  useEffect(() => {
+    if (!loggedIn) return
+    loadOverview().catch((e) => setError(e.message))
+  }, [loggedIn])
+
+  async function lookupMaterial(code = line.material_code) {
+    const text = String(code || '').trim()
+    setMaterialInfo(null)
+    setBomInfo(null)
+    if (!text) return
+    const rows = await api.materials.list(text, 20)
+    const hit = rows.find((row) => row.code === text) || null
+    setMaterialInfo(hit)
+    if (!hit) return
+    try {
+      setBomInfo(await api.boms.byMaterial(hit.id))
+    } catch {
+      setBomInfo(null)
+    }
+  }
+
+  function fillStandardSample() {
+    setOrderKind('standard')
+    setHeader({ customer_order_no: 'TC-STD-01', customer_name: '测试客户', order_date: '', project_name: '普通订单测试' })
+    setLine({ material_code: 'HL34073B', quantity: 2, param_raw: '' })
+    lookupMaterial('HL34073B').catch((e) => setError(e.message))
+  }
+
+  function fillParamSample() {
+    setOrderKind('param')
+    setHeader({ customer_order_no: 'TC-PAR-01', customer_name: '测试客户', order_date: '', project_name: '参数订单测试' })
+    setLine({ material_code: line.material_code || '', quantity: 2, param_raw: '长度：10 | 宽度：2 | 密度：0.5 | 材质：不锈钢' })
+  }
+
+  async function createOrder(e) {
+    e.preventDefault()
+    setError(''); setMsg('')
+    if (!String(line.material_code || '').trim()) {
+      setError('本公司料号不能缺失')
+      return
+    }
+    if (orderKind === 'param' && !String(line.param_raw || '').trim()) {
+      setError('参数订单需要填写参数列')
+      return
+    }
+    try {
+      const created = await api.orders.create({
+        customer_order_no: header.customer_order_no,
+        customer_name: header.customer_name,
+        order_date: header.order_date,
+        project_name: header.project_name,
+        header_fields: {
+          订单号: header.customer_order_no,
+          客户名称: header.customer_name,
+          日期: header.order_date,
+          项目名称: header.project_name,
+        },
+        lines: [{
+          line_no: 10,
+          material_code: line.material_code.trim(),
+          quantity: Number(line.quantity || 0),
+          param_raw: line.param_raw || '',
+          extra_fields: {
+            HL物料号: line.material_code.trim(),
+            数量: String(line.quantity || ''),
+            参数: line.param_raw || '',
+          },
+        }],
+      })
+      setOrder(created)
+      setDetails([])
+      setSummary([])
+      setMsg('订单已进入待确认')
+      setStep('confirm')
+      await loadOverview()
+    } catch (err) { setError(err.message) }
+  }
+
+  async function importOrder(e) {
+    e.preventDefault()
+    if (!file) return
+    setError(''); setMsg('')
+    try {
+      const created = await api.orders.importFile(file, 'standard')
+      setOrder(created)
+      setDetails([])
+      setSummary([])
+      setMsg('导入完成，订单已进入待确认')
+      setStep('confirm')
+      await loadOverview()
+    } catch (err) { setError(err.message) }
+  }
+
+  async function openPending(orderId) {
+    setError(''); setMsg('')
+    const current = await api.orders.get(orderId)
+    setOrder(current)
+    if (String(current.status || '').startsWith('calc_')) {
+      setDetails(await api.orders.details(orderId))
+      setSummary(await api.orders.summary(orderId, includeSemi))
+      setStep('result')
+    } else {
+      setDetails([])
+      setSummary([])
+      setStep('confirm')
+    }
+  }
+
+  async function confirmOrder() {
+    if (!order) return
+    setError(''); setMsg('')
+    try {
+      const calculated = await api.orders.confirm(order.id)
+      setOrder(calculated)
+      setDetails(await api.orders.details(order.id))
+      setSummary(await api.orders.summary(order.id, includeSemi))
+      setMsg('计算完成')
+      setStep('result')
+      await loadOverview()
+    } catch (err) { setError(err.message) }
+  }
+
+  useEffect(() => {
+    if (!order?.id || !String(order.status || '').startsWith('calc_')) return
+    api.orders.summary(order.id, includeSemi).then(setSummary).catch((e) => setError(e.message))
+  }, [includeSemi, order?.id, order?.status])
+
+  const currentIndex = FLOW_STEPS.findIndex(([key]) => key === step)
+
+  const flow = (
+    <div className={loggedIn ? '' : 'home-guest'}>
+      <div className="card">
+        <h2>一站式操作流程</h2>
+        <p className="muted">登录后可在本页完成核对主数据、录入普通订单或参数订单、确认计算，并直接查看物料需求。</p>
+        <ol className="flow-steps">
+          {FLOW_STEPS.map(([key, label], index) => (
+            <li key={key} className={index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''}>
+              <button type="button" className="flow-step" disabled={!loggedIn && key !== 'login'} onClick={() => loggedIn && setStep(key)}>
+                <span>{index + 1}</span>{label}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      {!loggedIn && (
+        <form className="card login-card home-login" onSubmit={login}>
+          <h3>登录后开始操作</h3>
+          <p className="muted">本地账号：admin/admin123 · clerk/clerk123 · viewer/viewer123</p>
+          <div className="row">
+            <label>用户名<input value={username} onChange={(e) => setUsername(e.target.value)} /></label>
+            <label>密码<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+          </div>
+          {loginError && <p className="error">{loginError}</p>}
+          <p><button type="submit">登录并进入流程</button></p>
+        </form>
+      )}
+
+      {loggedIn && error && <p className="error">{error}</p>}
+      {loggedIn && msg && <p className="ok">{msg}</p>}
+
+      {loggedIn && step === 'master' && (
+        <div className="card">
+          <h3>2. 核对主数据</h3>
+          <p>当前账号：{profile.display_name || profile.username}（{profile.role}）</p>
+          <div className="stat-row">
+            <div className="stat"><strong>{overview?.materials ?? '-'}</strong><span>物料</span></div>
+            <div className="stat"><strong>{overview?.boms ?? '-'}</strong><span>BOM</span></div>
+            <div className="stat"><strong>{overview?.params ?? '-'}</strong><span>参数</span></div>
+          </div>
+          <p className="muted">普通订单按标准 BOM 固定用量展开。参数订单需要对应物料的 BOM 已设为参数化，并填写参数列，例如 长度：10 | 宽度：2 | 材质：不锈钢。</p>
+          {overview?.paramNames?.length > 0 && <p className="muted">可用参数：{overview.paramNames.join('、')}</p>}
+          <div className="row">
+            {isMaster && <Link className="btn secondary" to="/materials">维护物料</Link>}
+            {isMaster && <Link className="btn secondary" to="/boms">维护 BOM</Link>}
+            {isMaster && <Link className="btn secondary" to="/params">维护参数</Link>}
+            <button type="button" onClick={() => setStep('order')}>主数据已就绪，下一步</button>
+          </div>
+          {pending.length > 0 && (
+            <div className="table-scroll compact">
+              <table>
+                <thead><tr><th>待处理订单</th><th>订单号</th><th>状态</th><th></th></tr></thead>
+                <tbody>
+                  {pending.map((item) => (
+                    <tr key={item.id}>
+                      <td>{item.order_no}</td>
+                      <td>{item.customer_order_no}</td>
+                      <td>{ORDER_STATUS_LABEL[item.status] || item.status}</td>
+                      <td><button type="button" className="secondary" onClick={() => openPending(item.order_id).catch((e) => setError(e.message))}>继续处理</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {loggedIn && step === 'order' && (
+        <div className="card">
+          <h3>3. 录入订单</h3>
+          {!canEdit && <p className="muted">当前为只读账号，可查看流程和结果，不能创建或确认订单。</p>}
+          {canEdit && (
+            <>
+              <div className="row">
+                <button type="button" className={orderKind === 'standard' ? '' : 'secondary'} onClick={() => setOrderKind('standard')}>普通订单</button>
+                <button type="button" className={orderKind === 'param' ? '' : 'secondary'} onClick={() => setOrderKind('param')}>参数订单</button>
+                <button type="button" className={orderKind === 'import' ? '' : 'secondary'} onClick={() => setOrderKind('import')}>Excel 导入</button>
+                <button type="button" className="secondary" onClick={fillStandardSample}>填入普通订单示例</button>
+                <button type="button" className="secondary" onClick={fillParamSample}>填入参数示例</button>
+              </div>
+              {orderKind !== 'import' && (
+                <form onSubmit={createOrder}>
+                  <div className="row">
+                    <label>订单号<input value={header.customer_order_no} onChange={(e) => setHeader({ ...header, customer_order_no: e.target.value })} /></label>
+                    <label>客户名称<input value={header.customer_name} onChange={(e) => setHeader({ ...header, customer_name: e.target.value })} /></label>
+                    <label>日期<input value={header.order_date} onChange={(e) => setHeader({ ...header, order_date: e.target.value })} /></label>
+                    <label>项目名称<input value={header.project_name} onChange={(e) => setHeader({ ...header, project_name: e.target.value })} /></label>
+                  </div>
+                  <div className="row">
+                    <label>HL物料号 *<input value={line.material_code} onChange={(e) => setLine({ ...line, material_code: e.target.value })} onBlur={() => lookupMaterial().catch((err) => setError(err.message))} /></label>
+                    <label>数量<input value={line.quantity} onChange={(e) => setLine({ ...line, quantity: e.target.value })} /></label>
+                    <label>参数{orderKind === 'param' ? ' *' : ''}<input style={{ minWidth: 280 }} value={line.param_raw} onChange={(e) => setLine({ ...line, param_raw: e.target.value })} placeholder="长度：10 | 宽度：2 | 材质：不锈钢" /></label>
+                    <button type="button" className="secondary" onClick={() => lookupMaterial().catch((err) => setError(err.message))}>核对料号</button>
+                  </div>
+                  {materialInfo && <p>已匹配：{materialInfo.code} {materialInfo.name} {materialInfo.spec || ''}</p>}
+                  {line.material_code && !materialInfo && <p className="muted">尚未匹配到该本公司料号，确认前请先核对。</p>}
+                  {bomInfo && <p className="muted">BOM：{bomInfo.version} · {bomInfo.is_parametric ? '参数化' : '标准'} · {bomInfo.status_label || bomInfo.status}</p>}
+                  {materialInfo && !bomInfo && <p className="error">该物料没有可用的下级 BOM，确认计算可能失败。</p>}
+                  {orderKind === 'param' && bomInfo && !bomInfo.is_parametric && <p className="error">当前 BOM 仍是标准 BOM。参数订单需要先把该 BOM 改为参数化。</p>}
+                  {orderKind === 'standard' && bomInfo?.is_parametric && <p className="muted">该物料是参数化 BOM，建议改用参数订单并填写参数列。</p>}
+                  <p><button type="submit">创建待确认订单</button></p>
+                </form>
+              )}
+              {orderKind === 'import' && (
+                <form className="row" onSubmit={importOrder}>
+                  <label>订单文件<input type="file" accept=".xlsx,.xls" onChange={(e) => setFile(e.target.files?.[0] || null)} /></label>
+                  <button type="submit">上传并进入待确认</button>
+                </form>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {loggedIn && step === 'confirm' && (
+        <div className="card">
+          <h3>4. 确认计算</h3>
+          {!order && <p className="muted">请先录入或选择一张待确认订单。</p>}
+          {order && (
+            <>
+              <p>系统单号 {order.order_no} · 订单号 {order.customer_order_no || '-'} · 客户 {order.customer_name || '-'} · 状态 {ORDER_STATUS_LABEL[order.status] || order.status}</p>
+              <div className="table-scroll compact">
+                <table>
+                  <thead><tr><th>行</th><th>HL物料号</th><th>数量</th><th>参数</th><th>状态</th><th>说明</th></tr></thead>
+                  <tbody>
+                    {order.lines.map((item) => (
+                      <tr key={item.id}>
+                        <td>{item.line_no}</td>
+                        <td>{item.material_code}</td>
+                        <td>{item.quantity}</td>
+                        <td>{item.param_raw || '-'}</td>
+                        <td>{item.status}</td>
+                        <td>{item.failure_reason || ''}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="row">
+                {canEdit && <button type="button" onClick={confirmOrder}>确认并计算</button>}
+                <Link className="btn secondary" to={`/orders/${order.id}`}>打开订单详情</Link>
+                <button type="button" className="secondary" onClick={() => setStep('order')}>再录一张</button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {loggedIn && step === 'result' && (
+        <div className="card">
+          <h3>5. 查看需求</h3>
+          {!order && <p className="muted">还没有计算结果。请先完成确认计算。</p>}
+          {order && (
+            <>
+              <p>系统单号 {order.order_no} · 状态 {ORDER_STATUS_LABEL[order.status] || order.status}</p>
+              <div className="row">
+                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'details', `${order.order_no}-details.xlsx`)}>导出明细</button>
+                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'summary', `${order.order_no}-summary.xlsx`)}>导出汇总</button>
+                <label>汇总含半成品
+                  <select value={String(includeSemi)} onChange={(e) => setIncludeSemi(e.target.value === 'true')}>
+                    <option value="false">否</option>
+                    <option value="true">是</option>
+                  </select>
+                </label>
+                <button type="button" onClick={() => { setOrder(null); setDetails([]); setSummary([]); setStep('order') }}>继续下一单</button>
+              </div>
+              <h4>需求明细</h4>
+              <div className="table-scroll">
+                <table>
+                  <thead><tr><th>层级</th><th>路径</th><th>物料</th><th>数量</th><th>跳过</th></tr></thead>
+                  <tbody>
+                    {details.map((item, index) => (
+                      <tr key={index}>
+                        <td>{item.level}</td>
+                        <td>{item.path}</td>
+                        <td>{item.material_code} {item.material_name}</td>
+                        <td>{item.quantity}</td>
+                        <td>{item.skipped ? 'Y' : ''}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <h4>需求汇总</h4>
+              <table>
+                <thead><tr><th>物料</th><th>名称</th><th>类型</th><th>单位</th><th>合计</th></tr></thead>
+                <tbody>
+                  {summary.map((item) => (
+                    <tr key={item.material_code}>
+                      <td>{item.material_code}</td>
+                      <td>{item.material_name}</td>
+                      <td>{item.material_type}</td>
+                      <td>{item.unit}</td>
+                      <td>{item.quantity}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
+  if (!loggedIn) return <div className="login-wrap home-wrap">{flow}</div>
+  return flow
+}
 
 function fieldText(value) {
   if (value === null || value === undefined) return ''
@@ -1518,8 +1913,9 @@ function OrderDetailPage() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/login" element={<Login />} />
-      <Route path="/" element={<RequireAuth><OrdersPage /></RequireAuth>} />
+      <Route path="/login" element={<Navigate to="/" replace />} />
+      <Route path="/" element={<HomeRoute />} />
+      <Route path="/orders" element={<RequireAuth><OrdersPage /></RequireAuth>} />
       <Route path="/orders/:id" element={<RequireAuth><OrderDetailPage /></RequireAuth>} />
       <Route path="/materials" element={<RequireAuth><MaterialsPage /></RequireAuth>} />
       <Route path="/params" element={<RequireAuth><ParamsPage /></RequireAuth>} />
