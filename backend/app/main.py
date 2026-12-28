@@ -4,13 +4,15 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
-from app.api import auth, boms, customers, master_import, materials, orders, params
+from app.api import auth, boms, customers, export_templates, master_import, materials, orders, params
 from app.config import settings
 from app.db import Base, engine
 from app.restore_master import restore_imported_master, sync_source_fields_from_package
 from app.schema_migrate import ensure_schema
 from app.seed import seed
+from app.db import SessionLocal
 from app.seed_orders import ensure_order_field_defaults, remove_reference_order_import
+from app.services.export_map import ensure_default_export_templates
 
 Path(settings.database_url.replace("sqlite:///", "")).parent.mkdir(parents=True, exist_ok=True)
 
@@ -31,6 +33,7 @@ app.include_router(params.router, prefix="/api")
 app.include_router(boms.router, prefix="/api")
 app.include_router(customers.router, prefix="/api")
 app.include_router(orders.router, prefix="/api")
+app.include_router(export_templates.router, prefix="/api")
 app.include_router(master_import.router, prefix="/api")
 
 
@@ -46,6 +49,11 @@ def on_startup() -> None:
         print(f"已补齐物料/BOM 源表字段 {filled} 条。")
     seed()
     ensure_order_field_defaults()
+    db = SessionLocal()
+    try:
+        ensure_default_export_templates(db)
+    finally:
+        db.close()
     removed = remove_reference_order_import()
     if removed:
         print(f"已移除仅供参考的客户订单导入数据 {removed} 张。")

@@ -271,6 +271,38 @@ class OrderBatchIn(BaseModel):
     filters: dict[str, Any] = Field(default_factory=dict)
 
 
+class ExportColumnIn(BaseModel):
+    source_field: str = ""
+    export_header: str
+    constant_value: str = ""
+    enabled: bool = True
+    sort_order: int = 0
+
+
+class ExportColumnOut(ExportColumnIn):
+    id: int
+
+    class Config:
+        from_attributes = True
+
+
+class ExportTemplateIn(BaseModel):
+    name: str
+    dataset: str
+    is_default: bool = False
+    remark: str = ""
+    columns: list[ExportColumnIn] = Field(default_factory=list)
+
+
+class ExportTemplateOut(ExportTemplateIn):
+    id: int
+    created_by: str = ""
+    columns: list[ExportColumnOut] = Field(default_factory=list)
+
+    class Config:
+        from_attributes = True
+
+
 class ConfirmIn(BaseModel):
     line_ids: Optional[list[int]] = None
 

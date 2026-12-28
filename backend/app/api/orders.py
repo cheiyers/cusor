@@ -5,7 +5,6 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
-from openpyxl import Workbook
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -34,6 +33,12 @@ from app.schemas import (
     SalesOrderOut,
 )
 from app.security import ROLE_CLERK, ROLE_MASTER, ROLE_VIEWER, require_roles
+from app.services.export_map import (
+    detail_export_rows,
+    load_template,
+    summary_export_rows,
+    workbook_bytes,
+)
 from app.services.import_orders import import_excel
 from app.services.order_calc import clear_line_snapshot, confirm_and_calculate, mark_line_stale_on_edit
 from app.services.order_fields import ensure_order_fields, line_display, list_fields, store_extra
@@ -667,62 +672,29 @@ def order_summary(
     return list(agg.values())
 
 
+def _export_response(content: bytes, filename: str) -> StreamingResponse:
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/{order_id}/export/details")
 def export_details(
-    order_id: int, db: DbDep, user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER))
+    order_id: int,
+    db: DbDep,
+    template_id: int | None = Query(None),
+    user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
 ):
     details = order_details(order_id, db, user)
     order = _load_order(db, order_id)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "需求明细"
-    ws.append(
-        [
-            "系统订单号",
-            "销售订单号",
-            "订单行路径",
-            "层级",
-            "母件",
-            "子件",
-            "名称",
-            "单位",
-            "需求数量",
-            "行用量",
-            "用量来源",
-            "用量公式",
-            "启用条件",
-            "跳过",
-            "BOM版本",
-        ]
-    )
-    for d in details:
-        ws.append(
-            [
-                order.order_no,
-                order.customer_order_no,
-                d.path,
-                d.level,
-                d.parent_material_code,
-                d.material_code,
-                d.material_name,
-                d.unit,
-                d.quantity,
-                d.qty_per,
-                d.qty_source,
-                d.qty_formula,
-                d.enable_formula,
-                "Y" if d.skipped else "",
-                d.bom_version,
-            ]
-        )
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{order.order_no}-details.xlsx"'},
-    )
+    try:
+        template = load_template(db, template_id, "details")
+        content = workbook_bytes("details", detail_export_rows(db, order, details), template)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _export_response(content, f"{order.order_no}-details.xlsx")
 
 
 @router.get("/{order_id}/export/summary")
@@ -730,21 +702,14 @@ def export_summary(
     order_id: int,
     db: DbDep,
     include_semi: bool = Query(False),
+    template_id: int | None = Query(None),
     user: User = Depends(require_roles(ROLE_MASTER, ROLE_CLERK, ROLE_VIEWER)),
 ):
     rows = order_summary(order_id, db, include_semi, user)
     order = _load_order(db, order_id)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "需求汇总"
-    ws.append(["物料号", "名称", "类型", "单位", "需求合计", "半成品"])
-    for r in rows:
-        ws.append([r.material_code, r.material_name, r.material_type, r.unit, r.quantity, "Y" if r.is_semi else ""])
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{order.order_no}-summary.xlsx"'},
-    )
+    try:
+        template = load_template(db, template_id, "summary")
+        content = workbook_bytes("summary", summary_export_rows(db, order, rows), template)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _export_response(content, f"{order.order_no}-summary.xlsx")

@@ -131,6 +131,13 @@ export const api = {
     list: () => request('/import-templates'),
     create: (data) => request('/import-templates', { method: 'POST', body: JSON.stringify(data) }),
   },
+  exportTemplates: {
+    list: (dataset = '') => request(`/export-templates${dataset ? `?dataset=${encodeURIComponent(dataset)}` : ''}`),
+    fields: (dataset) => request(`/export-templates/fields?dataset=${encodeURIComponent(dataset)}`),
+    create: (data) => request('/export-templates', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/export-templates/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    remove: (id) => request(`/export-templates/${id}`, { method: 'DELETE' }),
+  },
   orders: {
     list: () => request('/orders'),
     lines: (filters = {}, page = 1, pageSize = 20) =>

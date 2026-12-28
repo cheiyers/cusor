@@ -13,6 +13,7 @@ function Shell({ children }) {
     ['/params', '参数字典'],
     ['/boms', 'BOM'],
     ['/customers', '客户/模板'],
+    ['/export-templates', '导出模板'],
   ]
   return (
     <div className="layout">
@@ -80,10 +81,17 @@ const FLOW_STEPS = [
   ['result', '查看需求'],
 ]
 
-function downloadOrderFile(orderId, kind, filename) {
+function downloadOrderFile(orderId, kind, filename, templateId = '', includeSemi = false) {
   const token = getToken()
-  return fetch(`/api/orders/${orderId}/export/${kind}`, { headers: { Authorization: `Bearer ${token}` } })
-    .then((r) => r.blob())
+  const params = new URLSearchParams()
+  if (templateId) params.set('template_id', templateId)
+  if (kind === 'summary') params.set('include_semi', includeSemi ? 'true' : 'false')
+  const query = params.toString()
+  return fetch(`/api/orders/${orderId}/export/${kind}${query ? `?${query}` : ''}`, { headers: { Authorization: `Bearer ${token}` } })
+    .then(async (r) => {
+      if (!r.ok) throw new Error(await r.text())
+      return r.blob()
+    })
     .then((b) => {
       const url = URL.createObjectURL(b)
       const a = document.createElement('a')
@@ -91,6 +99,11 @@ function downloadOrderFile(orderId, kind, filename) {
       a.download = filename
       a.click()
     })
+}
+
+function defaultTemplateId(templates, dataset) {
+  const rows = templates.filter((item) => item.dataset === dataset)
+  return String((rows.find((item) => item.is_default) || rows[0] || {}).id || '')
 }
 
 function HomeRoute() {
@@ -120,6 +133,9 @@ function HomePage({ onAuthed }) {
   const [details, setDetails] = useState([])
   const [summary, setSummary] = useState([])
   const [includeSemi, setIncludeSemi] = useState(false)
+  const [exportTemplates, setExportTemplates] = useState([])
+  const [detailTemplateId, setDetailTemplateId] = useState('')
+  const [summaryTemplateId, setSummaryTemplateId] = useState('')
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -155,6 +171,11 @@ function HomePage({ onAuthed }) {
   useEffect(() => {
     if (!loggedIn) return
     loadOverview().catch((e) => setError(e.message))
+    api.exportTemplates.list().then((rows) => {
+      setExportTemplates(rows)
+      setDetailTemplateId(defaultTemplateId(rows, 'details'))
+      setSummaryTemplateId(defaultTemplateId(rows, 'summary'))
+    }).catch((e) => setError(e.message))
   }, [loggedIn])
 
   async function lookupMaterial(code = line.material_code) {
@@ -439,8 +460,21 @@ function HomePage({ onAuthed }) {
             <>
               <p>系统单号 {order.order_no} · 状态 {ORDER_STATUS_LABEL[order.status] || order.status}</p>
               <div className="row">
-                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'details', `${order.order_no}-details.xlsx`)}>导出明细</button>
-                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'summary', `${order.order_no}-summary.xlsx`)}>导出汇总</button>
+                <label>明细模板
+                  <select value={detailTemplateId} onChange={(e) => setDetailTemplateId(e.target.value)}>
+                    <option value="">系统默认列</option>
+                    {exportTemplates.filter((item) => item.dataset === 'details').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+                <label>汇总模板
+                  <select value={summaryTemplateId} onChange={(e) => setSummaryTemplateId(e.target.value)}>
+                    <option value="">系统默认列</option>
+                    {exportTemplates.filter((item) => item.dataset === 'summary').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'details', `${order.order_no}-details.xlsx`, detailTemplateId).catch((e) => setError(e.message))}>导出明细</button>
+                <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'summary', `${order.order_no}-summary.xlsx`, summaryTemplateId, includeSemi).catch((e) => setError(e.message))}>导出汇总</button>
+                <Link className="btn secondary" to="/export-templates">维护导出模板</Link>
                 <label>汇总含半成品
                   <select value={String(includeSemi)} onChange={(e) => setIncludeSemi(e.target.value === 'true')}>
                     <option value="false">否</option>
@@ -1786,6 +1820,9 @@ function OrderDetailPage() {
   const [details, setDetails] = useState([])
   const [summary, setSummary] = useState([])
   const [includeSemi, setIncludeSemi] = useState(false)
+  const [exportTemplates, setExportTemplates] = useState([])
+  const [detailTemplateId, setDetailTemplateId] = useState('')
+  const [summaryTemplateId, setSummaryTemplateId] = useState('')
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -1801,6 +1838,13 @@ function OrderDetailPage() {
     }
   }
   useEffect(() => { load().catch((e) => setError(e.message)) }, [id])
+  useEffect(() => {
+    api.exportTemplates.list().then((rows) => {
+      setExportTemplates(rows)
+      setDetailTemplateId(defaultTemplateId(rows, 'details'))
+      setSummaryTemplateId(defaultTemplateId(rows, 'summary'))
+    }).catch((e) => setError(e.message))
+  }, [])
   useEffect(() => {
     if (!order?.status?.startsWith('calc_')) return
     api.orders.summary(id, includeSemi).then(setSummary).catch((e) => setError(e.message))
@@ -1823,15 +1867,21 @@ function OrderDetailPage() {
         <p>订单号：{order.customer_order_no || '-'} · 客户：{order.customer_name || '-'} · 日期：{order.order_date || '-'} · 项目：{order.project_name || '-'} · 来源表：{order.source_sheet || '-'} · 状态：{order.status} · 来源：{order.source}</p>
         <div className="row">
           <button onClick={confirm}>确认并计算</button>
-          <a className="btn secondary" href={`/api/orders/${id}/export/details`} onClick={(e) => {
-            e.preventDefault()
-            const token = getToken()
-            fetch(`/api/orders/${id}/export/details`, { headers: { Authorization: `Bearer ${token}` } })
-              .then((r) => r.blob()).then((b) => {
-                const url = URL.createObjectURL(b)
-                const a = document.createElement('a'); a.href = url; a.download = `${order.order_no}-details.xlsx`; a.click()
-              })
-          }}>导出明细</a>
+          <label>明细模板
+            <select value={detailTemplateId} onChange={(e) => setDetailTemplateId(e.target.value)}>
+              <option value="">系统默认列</option>
+              {exportTemplates.filter((item) => item.dataset === 'details').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label>汇总模板
+            <select value={summaryTemplateId} onChange={(e) => setSummaryTemplateId(e.target.value)}>
+              <option value="">系统默认列</option>
+              {exportTemplates.filter((item) => item.dataset === 'summary').map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'details', `${order.order_no}-details.xlsx`, detailTemplateId).catch((e) => setError(e.message))}>导出明细</button>
+          <button type="button" className="secondary" onClick={() => downloadOrderFile(order.id, 'summary', `${order.order_no}-summary.xlsx`, summaryTemplateId, includeSemi).catch((e) => setError(e.message))}>导出汇总</button>
+          <Link className="btn secondary" to="/export-templates">维护导出模板</Link>
           <label>汇总含半成品
             <select value={String(includeSemi)} onChange={(e) => setIncludeSemi(e.target.value === 'true')}>
               <option value="false">否</option>
@@ -1910,6 +1960,193 @@ function OrderDetailPage() {
   )
 }
 
+function emptyExportColumn(datasetFields) {
+  const first = datasetFields[0] || { key: 'material_code', label: '物料号' }
+  return { source_field: first.key, export_header: first.label, constant_value: '', enabled: true, sort_order: 0 }
+}
+
+function ExportTemplatesPage() {
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data' || profile.role === 'order_clerk'
+  const [dataset, setDataset] = useState('summary')
+  const [fields, setFields] = useState([])
+  const [templates, setTemplates] = useState([])
+  const [editingId, setEditingId] = useState(null)
+  const [form, setForm] = useState({ name: '', dataset: 'summary', is_default: false, remark: '', columns: [] })
+  const [error, setError] = useState('')
+  const [msg, setMsg] = useState('')
+
+  async function load(nextDataset = dataset) {
+    const [fieldData, rows] = await Promise.all([
+      api.exportTemplates.fields(nextDataset),
+      api.exportTemplates.list(),
+    ])
+    setFields(fieldData.fields || [])
+    setTemplates(rows)
+    return fieldData
+  }
+
+  useEffect(() => {
+    load(dataset).then((fieldData) => {
+      if (canEdit) startCreate(fieldData)
+    }).catch((e) => setError(e.message))
+  }, [dataset])
+
+  function startCreate(fieldData = { fields, defaults: [] }) {
+    const defaults = (fieldData.defaults || []).map((col, index) => ({ ...col, sort_order: index + 1 }))
+    setEditingId(null)
+    setForm({
+      name: '',
+      dataset,
+      is_default: false,
+      remark: '',
+      columns: defaults.length ? defaults : [emptyExportColumn(fieldData.fields || fields)],
+    })
+  }
+
+  function startEdit(item) {
+    setEditingId(item.id)
+    setDataset(item.dataset)
+    setForm({
+      name: item.name,
+      dataset: item.dataset,
+      is_default: item.is_default,
+      remark: item.remark || '',
+      columns: (item.columns || []).map((col) => ({ ...col })),
+    })
+  }
+
+  function updateColumn(index, patch) {
+    setForm((prev) => ({
+      ...prev,
+      columns: prev.columns.map((col, i) => (i === index ? { ...col, ...patch } : col)),
+    }))
+  }
+
+  function moveColumn(index, offset) {
+    setForm((prev) => {
+      const next = [...prev.columns]
+      const target = index + offset
+      if (target < 0 || target >= next.length) return prev
+      const current = next[index]
+      next[index] = next[target]
+      next[target] = current
+      return { ...prev, columns: next.map((col, i) => ({ ...col, sort_order: i + 1 })) }
+    })
+  }
+
+  async function save(e) {
+    e.preventDefault()
+    setError(''); setMsg('')
+    const payload = {
+      ...form,
+      dataset,
+      columns: form.columns.map((col, index) => ({ ...col, sort_order: index + 1 })),
+    }
+    try {
+      if (editingId) await api.exportTemplates.update(editingId, payload)
+      else await api.exportTemplates.create(payload)
+      setMsg('导出模板已保存，后续导出可直接选用')
+      setEditingId(null)
+      await load(dataset)
+      startCreate(await api.exportTemplates.fields(dataset))
+    } catch (err) { setError(err.message) }
+  }
+
+  async function remove(item) {
+    if (!window.confirm(`确认删除导出模板 ${item.name}？`)) return
+    try {
+      await api.exportTemplates.remove(item.id)
+      if (editingId === item.id) setEditingId(null)
+      await load(dataset)
+    } catch (err) { setError(err.message) }
+  }
+
+  return (
+    <div>
+      <div className="card">
+        <h2>导出模板</h2>
+        <p className="muted">把系统字段映射成其他系统需要的列名，保存后可反复使用。也可以增加固定值列，例如仓库编码。</p>
+        <div className="row">
+          <label>导出类型
+            <select value={dataset} onChange={(e) => setDataset(e.target.value)}>
+              <option value="summary">需求汇总</option>
+              <option value="details">需求明细</option>
+            </select>
+          </label>
+          {canEdit && <button type="button" onClick={() => api.exportTemplates.fields(dataset).then(startCreate).catch((err) => setError(err.message))}>新建模板</button>}
+        </div>
+        {error && <p className="error">{error}</p>}
+        {msg && <p className="ok">{msg}</p>}
+        <table>
+          <thead><tr><th>名称</th><th>类型</th><th>默认</th><th>列数</th><th>说明</th><th></th></tr></thead>
+          <tbody>
+            {templates.filter((item) => item.dataset === dataset).map((item) => (
+              <tr key={item.id}>
+                <td>{item.name}</td>
+                <td>{item.dataset === 'details' ? '需求明细' : '需求汇总'}</td>
+                <td>{item.is_default ? '是' : ''}</td>
+                <td>{(item.columns || []).filter((col) => col.enabled).length}</td>
+                <td>{item.remark}</td>
+                <td>
+                  {canEdit && <button type="button" className="edit" onClick={() => startEdit(item)}>编辑</button>}
+                  {canEdit && <button type="button" className="danger" onClick={() => remove(item)}>删除</button>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {canEdit && form.columns.length > 0 && (
+        <div className="card">
+          <h3>{editingId ? '编辑模板' : '新建或调整模板'}</h3>
+          <form onSubmit={save}>
+            <div className="row">
+              <label>模板名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如 金蝶入库导入" /></label>
+              <label>说明<input value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} /></label>
+              <label>设为默认
+                <select value={String(form.is_default)} onChange={(e) => setForm({ ...form, is_default: e.target.value === 'true' })}>
+                  <option value="false">否</option>
+                  <option value="true">是</option>
+                </select>
+              </label>
+            </div>
+            <div className="table-scroll">
+              <table>
+                <thead><tr><th>启用</th><th>系统字段</th><th>导出列名</th><th>固定值</th><th>顺序</th><th></th></tr></thead>
+                <tbody>
+                  {form.columns.map((col, index) => (
+                    <tr key={index}>
+                      <td><input type="checkbox" checked={col.enabled} onChange={(e) => updateColumn(index, { enabled: e.target.checked })} /></td>
+                      <td>
+                        <select value={col.source_field} onChange={(e) => updateColumn(index, { source_field: e.target.value })}>
+                          {fields.map((field) => <option key={field.key} value={field.key}>{field.label}</option>)}
+                          <option value="__constant__">固定值</option>
+                        </select>
+                      </td>
+                      <td><input value={col.export_header} onChange={(e) => updateColumn(index, { export_header: e.target.value })} /></td>
+                      <td><input value={col.constant_value || ''} onChange={(e) => updateColumn(index, { constant_value: e.target.value })} placeholder={col.source_field === '__constant__' ? '必填固定值' : '可选'} /></td>
+                      <td className="nowrap">
+                        <button type="button" className="secondary" onClick={() => moveColumn(index, -1)}>上移</button>
+                        <button type="button" className="secondary" onClick={() => moveColumn(index, 1)}>下移</button>
+                      </td>
+                      <td><button type="button" className="danger" onClick={() => setForm({ ...form, columns: form.columns.filter((_, i) => i !== index) })}>删除</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="row">
+              <button type="button" className="secondary" onClick={() => setForm({ ...form, columns: [...form.columns, emptyExportColumn(fields)] })}>增加一列</button>
+              <button type="submit">保存模板</button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function App() {
   return (
     <Routes>
@@ -1921,6 +2158,7 @@ export default function App() {
       <Route path="/params" element={<RequireAuth><ParamsPage /></RequireAuth>} />
       <Route path="/boms" element={<RequireAuth><BomsPage /></RequireAuth>} />
       <Route path="/customers" element={<RequireAuth><CustomersPage /></RequireAuth>} />
+      <Route path="/export-templates" element={<RequireAuth><ExportTemplatesPage /></RequireAuth>} />
     </Routes>
   )
 }

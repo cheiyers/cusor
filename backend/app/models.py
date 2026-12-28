@@ -306,6 +306,42 @@ class RequirementSummaryLine(Base):
     snapshot: Mapped[RequirementSnapshot] = relationship("RequirementSnapshot", back_populates="summary_lines")
 
 
+class ExportTemplate(Base):
+    __tablename__ = "export_templates"
+    __table_args__ = (UniqueConstraint("dataset", "name", name="uq_export_template_dataset_name"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    # details / summary
+    dataset: Mapped[str] = mapped_column(String(32), index=True)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    remark: Mapped[str] = mapped_column(Text, default="")
+    created_by: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    columns: Mapped[list[ExportTemplateColumn]] = relationship(
+        "ExportTemplateColumn",
+        back_populates="template",
+        cascade="all, delete-orphan",
+        order_by="ExportTemplateColumn.sort_order",
+    )
+
+
+class ExportTemplateColumn(Base):
+    __tablename__ = "export_template_columns"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    template_id: Mapped[int] = mapped_column(ForeignKey("export_templates.id"), index=True)
+    source_field: Mapped[str] = mapped_column(String(64), default="")
+    export_header: Mapped[str] = mapped_column(String(128), default="")
+    constant_value: Mapped[str] = mapped_column(String(256), default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+    template: Mapped[ExportTemplate] = relationship("ExportTemplate", back_populates="columns")
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
