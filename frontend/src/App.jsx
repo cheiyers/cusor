@@ -156,7 +156,7 @@ function HomePage({ onAuthed }) {
     const [materials, boms, params, lines] = await Promise.all([
       api.materials.page({}, 1, 1),
       api.boms.page({}, 1, 1),
-      api.params.list(),
+      api.params.list({ status: 'active' }),
       api.orders.lines({ status: 'draft_pending,pending_recalc' }, 1, 8),
     ])
     setOverview({
@@ -819,41 +819,215 @@ function MaterialsPage() {
   )
 }
 
+const PARAM_TYPE_LABEL = { number: '数值', text: '文本', boolean: '布尔', enum: '枚举' }
+const PARAM_STATUS_LABEL = { active: '启用', inactive: '停用' }
+const emptyParamForm = {
+  code: '', name: '', data_type: 'number', unit: '', required: false, enum_values: '', status: 'active', remark: '',
+}
+const emptyParamFilters = { q: '', code: '', name: '', data_type: '', status: '', required: '' }
+
 function ParamsPage() {
+  const profile = getProfile()
+  const canEdit = profile.role === 'master_data'
   const [rows, setRows] = useState([])
-  const [form, setForm] = useState({ code: '', name: '', data_type: 'number', unit: '' })
+  const [filters, setFilters] = useState(emptyParamFilters)
+  const [form, setForm] = useState(emptyParamForm)
+  const [editingId, setEditingId] = useState(null)
+  const [viewing, setViewing] = useState(null)
   const [error, setError] = useState('')
-  async function load() { setRows(await api.params.list()) }
-  useEffect(() => { load().catch((e) => setError(e.message)) }, [])
-  async function create(e) {
-    e.preventDefault()
+  const [msg, setMsg] = useState('')
+
+  async function load(nextFilters = filters) {
+    setRows(await api.params.list(nextFilters))
+  }
+  useEffect(() => { load(emptyParamFilters).catch((e) => setError(e.message)) }, [])
+
+  function fillForm(row) {
+    setForm({
+      code: row.code || '',
+      name: row.name || '',
+      data_type: row.data_type || 'number',
+      unit: row.unit || '',
+      required: !!row.required,
+      enum_values: row.enum_values || '',
+      status: row.status || 'active',
+      remark: row.remark || '',
+    })
+  }
+
+  async function viewRow(row) {
+    setError('')
     try {
-      await api.params.create(form)
-      setForm({ code: '', name: '', data_type: 'number', unit: '' })
+      setViewing(await api.params.get(row.id))
+    } catch (err) { setError(err.message) }
+  }
+
+  function editRow(row) {
+    setEditingId(row.id)
+    setViewing(row)
+    fillForm(row)
+    setMsg('')
+    setError('')
+  }
+
+  async function save(e) {
+    e.preventDefault()
+    setError('')
+    setMsg('')
+    try {
+      const payload = { ...form, required: !!form.required }
+      if (editingId) {
+        const saved = await api.params.update(editingId, payload)
+        setMsg(`已保存参数 ${saved.code}`)
+        setViewing(saved)
+      } else {
+        const saved = await api.params.create(payload)
+        setMsg(`已新增参数 ${saved.code}`)
+        setViewing(saved)
+      }
+      setEditingId(null)
+      setForm(emptyParamForm)
       await load()
     } catch (err) { setError(err.message) }
   }
+
+  async function removeRow(row) {
+    if (!window.confirm(`确认删除参数 ${row.code}？`)) return
+    setError('')
+    setMsg('')
+    try {
+      await api.params.remove(row.id)
+      if (editingId === row.id) {
+        setEditingId(null)
+        setForm(emptyParamForm)
+      }
+      if (viewing?.id === row.id) setViewing(null)
+      setMsg(`已删除参数 ${row.code}`)
+      await load()
+    } catch (err) { setError(err.message) }
+  }
+
   return (
-    <div className="card">
-      <h2>全局参数字典</h2>
-      <form className="row" onSubmit={create}>
-        <label>编码<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required /></label>
-        <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
-        <label>类型
-          <select value={form.data_type} onChange={(e) => setForm({ ...form, data_type: e.target.value })}>
-            <option value="number">number</option>
-            <option value="text">text</option>
-            <option value="boolean">boolean</option>
-          </select>
-        </label>
-        <label>单位<input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
-        <button type="submit">新增</button>
-      </form>
-      {error && <p className="error">{error}</p>}
-      <table>
-        <thead><tr><th>编码</th><th>名称</th><th>类型</th><th>单位</th></tr></thead>
-        <tbody>{rows.map((r) => <tr key={r.id}><td>{r.code}</td><td>{r.name}</td><td>{r.data_type}</td><td>{r.unit}</td></tr>)}</tbody>
-      </table>
+    <div>
+      <div className="card">
+        <h2>全局参数字典</h2>
+        <p className="muted">可按编码、名称、类型和状态查询。主数据账号可新增、查看、修改和删除已创建参数。修改编码时，会同步更新已引用该参数的 BOM 公式和订单参数名。</p>
+        <form className="row" onSubmit={(e) => { e.preventDefault(); load(filters).catch((err) => setError(err.message)) }}>
+          <label>关键字<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="编码 / 名称 / 备注" /></label>
+          <label>编码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
+          <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
+          <label>类型
+            <select value={filters.data_type} onChange={(e) => setFilters({ ...filters, data_type: e.target.value })}>
+              <option value="">全部</option>
+              <option value="number">数值</option>
+              <option value="text">文本</option>
+              <option value="boolean">布尔</option>
+              <option value="enum">枚举</option>
+            </select>
+          </label>
+          <label>状态
+            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+              <option value="">全部</option>
+              <option value="active">启用</option>
+              <option value="inactive">停用</option>
+            </select>
+          </label>
+          <label>必填
+            <select value={filters.required} onChange={(e) => setFilters({ ...filters, required: e.target.value })}>
+              <option value="">全部</option>
+              <option value="true">是</option>
+              <option value="false">否</option>
+            </select>
+          </label>
+          <button type="submit" className="secondary">查询</button>
+          <button type="button" className="secondary" onClick={() => { setFilters(emptyParamFilters); load(emptyParamFilters).catch((err) => setError(err.message)) }}>重置</button>
+        </form>
+        {canEdit && (
+          <form onSubmit={save}>
+            <h3>{editingId ? `编辑参数 #${editingId}` : '新增参数'}</h3>
+            <div className="row">
+              <label>编码<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required /></label>
+              <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
+              <label>类型
+                <select value={form.data_type} onChange={(e) => setForm({ ...form, data_type: e.target.value })}>
+                  <option value="number">数值</option>
+                  <option value="text">文本</option>
+                  <option value="boolean">布尔</option>
+                  <option value="enum">枚举</option>
+                </select>
+              </label>
+              <label>单位<input value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
+              <label>必填
+                <select value={String(form.required)} onChange={(e) => setForm({ ...form, required: e.target.value === 'true' })}>
+                  <option value="false">否</option>
+                  <option value="true">是</option>
+                </select>
+              </label>
+              <label>状态
+                <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+                  <option value="active">启用</option>
+                  <option value="inactive">停用</option>
+                </select>
+              </label>
+              <label>枚举值<input value={form.enum_values} onChange={(e) => setForm({ ...form, enum_values: e.target.value })} placeholder="多个值用逗号分隔" /></label>
+              <label>备注<input value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} /></label>
+            </div>
+            <p className="row">
+              <button type="submit" className="edit">{editingId ? '保存修改' : '新增'}</button>
+              {editingId && <button type="button" className="secondary" onClick={() => { setEditingId(null); setForm(emptyParamForm) }}>取消</button>}
+            </p>
+          </form>
+        )}
+        {!canEdit && <p className="muted">当前账号可查询和查看参数，不能新增、修改或删除。</p>}
+        {msg && <p className="ok">{msg}</p>}
+        {error && <p className="error">{error}</p>}
+      </div>
+      {viewing && (
+        <div className="card">
+          <h3>参数详情</h3>
+          <div className="row">
+            <span>编码：{viewing.code}</span>
+            <span>名称：{viewing.name}</span>
+            <span>类型：{PARAM_TYPE_LABEL[viewing.data_type] || viewing.data_type}</span>
+            <span>单位：{viewing.unit || '-'}</span>
+            <span>必填：{viewing.required ? '是' : '否'}</span>
+            <span>状态：{PARAM_STATUS_LABEL[viewing.status] || viewing.status}</span>
+            <span>枚举值：{viewing.enum_values || '-'}</span>
+            <span>备注：{viewing.remark || '-'}</span>
+          </div>
+        </div>
+      )}
+      <div className="card">
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>编码</th><th>名称</th><th>类型</th><th>单位</th><th>必填</th><th>状态</th><th>枚举值</th><th>备注</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.id}>
+                  <td>{r.code}</td>
+                  <td>{r.name}</td>
+                  <td>{PARAM_TYPE_LABEL[r.data_type] || r.data_type}</td>
+                  <td>{r.unit}</td>
+                  <td>{r.required ? '是' : '否'}</td>
+                  <td>{PARAM_STATUS_LABEL[r.status] || r.status}</td>
+                  <td>{r.enum_values}</td>
+                  <td>{r.remark}</td>
+                  <td className="nowrap">
+                    <button type="button" className="secondary" onClick={() => viewRow(r)}>查看</button>{' '}
+                    {canEdit && <button type="button" className="edit" onClick={() => editRow(r)}>编辑</button>}{' '}
+                    {canEdit && <button type="button" className="danger" onClick={() => removeRow(r)}>删除</button>}
+                  </td>
+                </tr>
+              ))}
+              {rows.length === 0 && <tr><td colSpan={9} className="muted">没有符合条件的参数</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   )
 }
@@ -1006,7 +1180,7 @@ function BomsPage() {
   }
   useEffect(() => {
     load(1, emptyBomFilters).catch((e) => setError(e.message))
-    api.params.list().then(setParams).catch(() => setParams([]))
+    api.params.list({ status: 'active' }).then(setParams).catch(() => setParams([]))
   }, [])
   function toggleOne(id) {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))

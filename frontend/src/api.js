@@ -97,8 +97,11 @@ export const api = {
     remove: (id) => request(`/materials/${id}`, { method: 'DELETE' }),
   },
   params: {
-    list: () => request('/params'),
+    list: (filters = {}) => request(`/params?${queryString(filters)}`),
+    get: (id) => request(`/params/${id}`),
     create: (data) => request('/params', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id, data) => request(`/params/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    remove: (id) => request(`/params/${id}`, { method: 'DELETE' }),
   },
   boms: {
     list: async (q = '', limit = 50, includeLines = false) => {
