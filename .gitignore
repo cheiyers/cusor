@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+!vendor/runtime/python/*.pyd
 .pytest_cache/
 .venv/
 venv/
