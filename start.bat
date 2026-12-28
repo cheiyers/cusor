@@ -1,21 +1,24 @@
-﻿@echo off
+@echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
 chcp 65001 >nul
 
 echo ======== 检查运行环境 ========
+set "PYTHON_EXE="
+set "PYTHON_ARGS="
+set "NODE_OK="
 call :refresh_path
 if exist "%~dp0vendor\runtime\python\python.exe" (
-  set "PYTHON_CMD="%~dp0vendor\runtime\python\python.exe""
+  set "PYTHON_EXE=%~dp0vendor\runtime\python\python.exe"
   echo 使用项目内置 Python。
 )
-if not defined PYTHON_CMD call :find_python
+if not defined PYTHON_EXE call :find_python
 if exist "%~dp0frontend\dist\index.html" (
   set "NODE_OK=1"
   echo 前端已构建，运行时不需要 Node.js。
 )
 if not defined NODE_OK call :find_node
-if not defined PYTHON_CMD goto :setup
+if not defined PYTHON_EXE goto :setup
 if not defined NODE_OK goto :setup
 goto :launch
 
@@ -31,7 +34,7 @@ if errorlevel 1 (
 call :refresh_path
 call :find_python
 call :find_node
-if not defined PYTHON_CMD (
+if not defined PYTHON_EXE (
   echo [失败] 自动配置后仍未找到 Python 3.10+。
   pause
   exit /b 1
@@ -43,11 +46,7 @@ if not defined NODE_OK (
 )
 
 :launch
-if "%PYTHON_CMD%"=="py -3" (
-  py -3 "%~dp0scripts\launch.py" %*
-) else (
-  %PYTHON_CMD% "%~dp0scripts\launch.py" %*
-)
+"%PYTHON_EXE%" %PYTHON_ARGS% "%~dp0scripts\launch.py" %*
 if errorlevel 1 (
   echo.
   echo 部署失败。请把上面的报错信息发给管理员排查。
@@ -65,39 +64,40 @@ if exist "%LocalAppData%\Programs\Python\Python312-32\python.exe" set "PATH=%Loc
 exit /b 0
 
 :find_python
-set "PYTHON_CMD="
+set "PYTHON_EXE="
+set "PYTHON_ARGS="
 where py >nul 2>&1
 if not errorlevel 1 (
   py -3 -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON_CMD=py -3"
+  if not errorlevel 1 set "PYTHON_EXE=py"& set "PYTHON_ARGS=-3"
 )
-if not defined PYTHON_CMD if exist "%LocalAppData%\Programs\Python\Python312\python.exe" (
+if not defined PYTHON_EXE if exist "%LocalAppData%\Programs\Python\Python312\python.exe" (
   "%LocalAppData%\Programs\Python\Python312\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON_CMD="%LocalAppData%\Programs\Python\Python312\python.exe""
+  if not errorlevel 1 set "PYTHON_EXE=%LocalAppData%\Programs\Python\Python312\python.exe"
 )
-if not defined PYTHON_CMD if exist "%LocalAppData%\Programs\Python\Python313\python.exe" (
+if not defined PYTHON_EXE if exist "%LocalAppData%\Programs\Python\Python313\python.exe" (
   "%LocalAppData%\Programs\Python\Python313\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON_CMD="%LocalAppData%\Programs\Python\Python313\python.exe""
+  if not errorlevel 1 set "PYTHON_EXE=%LocalAppData%\Programs\Python\Python313\python.exe"
 )
-if not defined PYTHON_CMD if exist "%ProgramFiles%\Python312\python.exe" (
+if not defined PYTHON_EXE if exist "%ProgramFiles%\Python312\python.exe" (
   "%ProgramFiles%\Python312\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON_CMD="%ProgramFiles%\Python312\python.exe""
+  if not errorlevel 1 set "PYTHON_EXE=%ProgramFiles%\Python312\python.exe"
 )
-if not defined PYTHON_CMD (
+if not defined PYTHON_EXE (
   where python >nul 2>&1
   if not errorlevel 1 (
     for /f "delims=" %%I in ('where python') do (
       echo %%I | find /i "WindowsApps" >nul
-      if errorlevel 1 if not defined PYTHON_CMD (
+      if errorlevel 1 if not defined PYTHON_EXE (
         "%%I" -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-        if not errorlevel 1 set "PYTHON_CMD="%%I""
+        if not errorlevel 1 set "PYTHON_EXE=%%I"
       )
     )
   )
 )
-if not defined PYTHON_CMD if exist "%LocalAppData%\Programs\Python\Python312-32\python.exe" (
+if not defined PYTHON_EXE if exist "%LocalAppData%\Programs\Python\Python312-32\python.exe" (
   "%LocalAppData%\Programs\Python\Python312-32\python.exe" -c "import sys; raise SystemExit(0 if sys.version_info>=(3,10) else 1)" >nul 2>&1
-  if not errorlevel 1 set "PYTHON_CMD="%LocalAppData%\Programs\Python\Python312-32\python.exe""
+  if not errorlevel 1 set "PYTHON_EXE=%LocalAppData%\Programs\Python\Python312-32\python.exe"
 )
 exit /b 0
 

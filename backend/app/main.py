@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -16,7 +17,10 @@ from app.services.export_map import ensure_default_export_templates
 
 Path(settings.database_url.replace("sqlite:///", "")).parent.mkdir(parents=True, exist_ok=True)
 
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIST = ROOT / "frontend" / "dist"
+# Lets the launcher tell this folder's service from another copy. Must match scripts/launch.py.
+INSTANCE_ID = hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
 
 app = FastAPI(title=settings.app_name, version="1.0.0")
 app.add_middleware(
@@ -64,6 +68,7 @@ def health():
     return {
         "status": "ok",
         "app": settings.app_name,
+        "instance": INSTANCE_ID,
         "frontend_bundled": FRONTEND_DIST.exists(),
     }
 

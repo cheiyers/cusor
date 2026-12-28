@@ -1,6 +1,8 @@
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 
 def load_launch():
     path = Path(__file__).resolve().parents[2] / "scripts" / "launch.py"
@@ -76,3 +78,41 @@ def test_bundled_frontend_does_not_require_node(monkeypatch):
     monkeypatch.setattr(launch, "command_version", lambda exe, args: "pip 24.0")
     monkeypatch.setattr(launch, "frontend_bundled", lambda: True)
     assert launch.report_runtime() == []
+
+
+def test_batch_files_have_no_bom_and_use_crlf():
+    root = Path(__file__).resolve().parents[2]
+    for name in ("start.bat", "check-env.bat"):
+        data = (root / name).read_bytes()
+        assert data.startswith(b"@echo off\r\n"), name
+        assert data.count(b"\n") == data.count(b"\r\n"), name
+
+
+def test_committed_frontend_matches_source():
+    assert load_launch().dist_matches_source()
+
+
+def test_instance_id_matches_backend():
+    from app.config import settings
+    from app.main import INSTANCE_ID
+
+    launch = load_launch()
+    assert launch.instance_id() == INSTANCE_ID
+    assert launch.APP_NAME == settings.app_name
+
+
+def test_choose_port(monkeypatch):
+    launch = load_launch()
+    monkeypatch.setattr(launch, "port_free", lambda host, port: port >= 8002)
+
+    monkeypatch.setattr(launch, "running_app", lambda port: None)
+    assert launch.choose_port("0.0.0.0", 8000, False) == (8002, False)
+    with pytest.raises(SystemExit):
+        launch.choose_port("0.0.0.0", 8000, True)
+
+    monkeypatch.setattr(launch, "running_app", lambda port: {"app": launch.APP_NAME})
+    assert launch.choose_port("0.0.0.0", 8000, False) == (8002, False)
+
+    mine = {"app": launch.APP_NAME, "instance": launch.instance_id()}
+    monkeypatch.setattr(launch, "running_app", lambda port: mine if port == 8001 else None)
+    assert launch.choose_port("0.0.0.0", 8000, False) == (8001, True)

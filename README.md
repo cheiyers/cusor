@@ -68,6 +68,7 @@ chmod +x start.sh check-env.sh
 2. 查本机 IP（Windows: `ipconfig`，Mac/Linux: `ifconfig` / `ip a`）  
 3. 同事浏览器访问：`http://192.168.x.x:8000`  
 4. 如无法访问：放行防火墙 TCP 8000 端口  
+5. 8000 端口被占用时，会自动改用后面的空闲端口（如 8001），访问和放行防火墙都以窗口里显示的端口为准；同一文件夹的系统已在运行时，不会重复启动  
 
 > 开发调试仍可用：后端 8000 + `frontend` 里 `npm run dev`（5173）。
 

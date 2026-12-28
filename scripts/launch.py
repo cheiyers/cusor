@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import re
@@ -14,7 +15,10 @@ import struct
 import subprocess
 import sys
 import tarfile
+import threading
+import time
 import urllib.request
+import webbrowser
 import zipfile
 from pathlib import Path
 
@@ -30,6 +34,9 @@ VENDOR_DIR = ROOT / "vendor"
 WHEEL_DIR = VENDOR_DIR / "wheels"
 PACKAGE_DIR = STAMP_DIR / "packages"
 BUNDLED_PYTHON = VENDOR_DIR / "runtime" / "python" / ("python.exe" if os.name == "nt" else "python")
+DIST_STAMP = FRONTEND / "dist" / "source.sha"
+APP_NAME = "订单BOM物料需求系统"
+PORT_ATTEMPTS = 20
 NODE_VERSION = "20.19.0"
 PYTHON_INSTALLER_VERSION = "3.12.8"
 
@@ -845,8 +852,13 @@ def source_hash() -> str:
         files.extend(sorted(p for p in src.rglob("*") if p.is_file()))
     for path in files:
         if path.is_file():
-            digest.update(path.read_bytes())
+            # Git may check text files out with CRLF on Windows.
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
     return digest.hexdigest()
+
+
+def dist_matches_source() -> bool:
+    return DIST_STAMP.exists() and DIST_STAMP.read_text(encoding="utf-8").strip() == source_hash()
 
 
 def vite_bin() -> Path:
@@ -958,7 +970,7 @@ def try_install_venv() -> str | None:
 
 
 def ensure_frontend(force: bool) -> None:
-    if frontend_bundled() and not force and not node_ready():
+    if frontend_bundled() and not force and (dist_matches_source() or not node_ready()):
         log("前端构建产物已在项目目录中，跳过 npm install 和构建。")
         return
 
@@ -1000,19 +1012,74 @@ def ensure_frontend(force: bool) -> None:
     log("构建前端...")
     run([npm, "run", "build"], cwd=FRONTEND)
     write_stamp("frontend-build.sha", src_hash)
+    DIST_STAMP.write_text(src_hash + "\n", encoding="utf-8")
     log("前端构建完成。")
 
 
 def port_free(host: str, port: int) -> bool:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((host if host != "0.0.0.0" else "0.0.0.0", port))
+        # On Windows SO_REUSEADDR can succeed on a port that is already in use.
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
         return True
     except OSError:
         return False
     finally:
         sock.close()
+
+
+def instance_id() -> str:
+    """Must match instance_id in backend/app/main.py."""
+    return hashlib.sha256(str(ROOT).encode("utf-8")).hexdigest()[:12]
+
+
+def running_app(port: int) -> dict | None:
+    """Return the health payload if this system is what listens on the port."""
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/health", timeout=2) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception:
+        return None
+    if isinstance(payload, dict) and payload.get("app") == APP_NAME:
+        return payload
+    return None
+
+
+def choose_port(host: str, port: int, explicit: bool) -> tuple[int, bool]:
+    """Return the port to use and whether this folder's service already runs there."""
+    if port_free(host, port):
+        return port, False
+    owner = running_app(port)
+    if owner and owner.get("instance") == instance_id():
+        return port, True
+    if explicit:
+        fail(f"指定的端口 {port} 已被占用，请换一个端口。")
+    if owner:
+        log(f"端口 {port} 上已有另一份本系统在运行（旧版本，或在其他文件夹中启动）。")
+        log("注意: 每个文件夹的数据各自独立。如不再需要旧的那份，请关闭它的窗口。")
+    else:
+        log(f"端口 {port} 已被其他程序占用。")
+    for candidate in range(port + 1, port + PORT_ATTEMPTS + 1):
+        if port_free(host, candidate):
+            log(f"自动改用端口 {candidate}。")
+            return candidate, False
+        owner = running_app(candidate)
+        if owner and owner.get("instance") == instance_id():
+            return candidate, True
+    fail(f"端口 {port} 到 {port + PORT_ATTEMPTS} 都不可用。请关闭占用端口的程序后重试。")
+
+
+def open_browser_when_ready(port: int) -> None:
+    for _ in range(120):
+        if running_app(port):
+            webbrowser.open(f"http://127.0.0.1:{port}")
+            return
+        time.sleep(1)
 
 
 def check_only() -> None:
@@ -1028,7 +1095,9 @@ def check_only() -> None:
         log(f"后端依赖: 项目目录已包含 {len(selected_wheels())} 个离线包，启动时直接使用")
     else:
         log("后端依赖: 尚未就绪，首次启动会安装一次")
-    if vite_bin().exists():
+    if dist_matches_source():
+        log("前端依赖: 不需要，将直接使用已构建的前端")
+    elif vite_bin().exists():
         log("前端依赖: 已存在，启动时将跳过重复下载")
     else:
         log("前端依赖: 尚未安装，首次启动会执行 npm install")
@@ -1039,14 +1108,23 @@ def check_only() -> None:
     log("环境检测通过。")
 
 
+def use_utf8_output() -> None:
+    # Redirected output on Windows uses a legacy code page that may lack Chinese.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 def main() -> None:
+    use_utf8_output()
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-only", action="store_true")
     args = parser.parse_args()
 
     force = os.environ.get("FORCE_INSTALL", "0") == "1"
     host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "8000"))
+    port_setting = os.environ.get("PORT", "").strip()
+    port = int(port_setting or "8000")
 
     prefer_bundled_python()
     prefer_64bit_python()
@@ -1068,8 +1146,17 @@ def main() -> None:
     ensure_frontend(force)
     log("")
 
-    if not port_free(host, port):
-        fail(f"端口 {port} 已被占用。可换端口启动，例如 PORT=8001")
+    port, already_running = choose_port(host, port, explicit=bool(port_setting))
+    if already_running:
+        log(f"系统已在运行，无需重复启动: http://127.0.0.1:{port}")
+        log("如刚更新过程序，请先关闭原来的运行窗口，再重新启动。")
+        if os.name == "nt":
+            webbrowser.open(f"http://127.0.0.1:{port}")
+            try:
+                input("按回车键关闭本窗口...")
+            except EOFError:
+                pass
+        return
 
     log("======== 启动服务 ========")
     log(f"本机访问: http://127.0.0.1:{port}")
@@ -1081,6 +1168,8 @@ def main() -> None:
 
     cmd = [
         exe,
+        "-X",
+        "utf8",
         "-m",
         "uvicorn",
         "app.main:app",
@@ -1090,6 +1179,8 @@ def main() -> None:
         str(port),
     ]
     os.chdir(BACKEND)
+    if os.name == "nt":
+        threading.Thread(target=open_browser_when_ready, args=(port,), daemon=True).start()
     raise SystemExit(subprocess.call(cmd, env=env, cwd=str(BACKEND)))
 
 
