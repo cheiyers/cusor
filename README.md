@@ -12,21 +12,29 @@
 
 **可以。** 用一键脚本把前端打进后端，监听 `0.0.0.0:8000`，同一局域网用 `http://你的电脑IP:8000` 访问。
 
-启动前会先检测环境：
+一键部署会按这个顺序执行：
 
-- Python 3.10+（Windows 会依次尝试 `py -3` / `python` / `python3`；若当前是 32 位且本机有 64 位 Python，会自动改用 64 位）
+1. 检查 Python 3.10+、pip、Node.js 18+ 和 npm
+2. 如果某项缺失或版本不够，自动配置缺失环境
+3. 环境就绪后安装项目依赖并启动系统
+
+自动配置规则：
+
+- Windows 依次尝试 `py -3` / `python` / `python3`；若当前是 32 位且本机有 64 位 Python，会自动改用 64 位
+- 缺少 Python 时，Windows 会尝试 winget 或官方安装包；Linux 在有管理员权限时尝试 apt；macOS 在已安装 Homebrew 时尝试安装
+- 缺少 pip 时，先用当前 Python 自带的 `ensurepip` 修复
+- 缺少 Node.js 18+ 或 npm 时，优先下载便携版到 `.deploy/runtime/node`，不要求管理员权限；下载失败时再尝试 winget、Homebrew 或 apt
 - 登录令牌使用标准库实现，不再依赖需要编译的 `cryptography` 包，便于在 Windows 上直接安装预编译依赖
-- pip、venv
-- Node.js 18+ 与 npm
 
 依赖策略：
 
+- 已满足的运行环境和已安装的项目依赖会直接复用，不会每次重新下载
 - 后端安装到 `backend/.venv`，只在首次或 `requirements.txt` 变更时下载
 - 前端 `npm install` 只在首次或 `package.json` / lock 变更时执行
 - 前端构建只在源码变更时重新执行
 - 如需强制重装：`FORCE_INSTALL=1`
 
-也可先只做环境检查、不启动服务：
+`check-env` 只检查、不安装、不启动：
 
 - Windows：`check-env.bat`
 - macOS / Linux：`./check-env.sh`

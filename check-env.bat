@@ -26,7 +26,7 @@ if not defined PYTHON_CMD (
 )
 if not defined PYTHON_CMD (
   echo [失败] 未检测到可用的 Python 3.10+。
-  echo 请安装 Python，并勾选 "Add python.exe to PATH"。
+  echo 可直接运行 start.bat。一键部署会先检查环境，缺失时自动配置后再启动。
   pause
   exit /b 1
 )

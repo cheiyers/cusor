@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
-"""Detect local runtime, reuse existing dependencies, and start the app."""
+"""Detect local runtime, install missing pieces, reuse dependencies, and start the app."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import os
+import platform
 import re
 import shutil
 import socket
 import struct
 import subprocess
 import sys
+import tarfile
+import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND = ROOT / "backend"
 FRONTEND = ROOT / "frontend"
 STAMP_DIR = ROOT / ".deploy"
+RUNTIME_DIR = STAMP_DIR / "runtime"
 VENV_DIR = BACKEND / ".venv"
 DEPS_DIR = BACKEND / ".deps"
 REQ_FILE = BACKEND / "requirements.txt"
+NODE_VERSION = "20.19.0"
+PYTHON_INSTALLER_VERSION = "3.12.8"
 
 IMPORT_CHECK = (
     "import fastapi, uvicorn, sqlalchemy, openpyxl, passlib, "
@@ -205,16 +212,422 @@ def prefer_64bit_python() -> None:
     raise SystemExit(subprocess.call([chosen, str(Path(__file__).resolve()), *sys.argv[1:]], env=env))
 
 
+def prepend_path(directory: Path) -> None:
+    if not directory.exists():
+        return
+    current = os.environ.get("PATH", "")
+    text = str(directory)
+    parts = current.split(os.pathsep) if current else []
+    if text not in parts:
+        os.environ["PATH"] = text + os.pathsep + current
+
+
+def portable_node_bin() -> Path:
+    node_home = RUNTIME_DIR / "node"
+    return node_home if os.name == "nt" else node_home / "bin"
+
+
+def refresh_runtime_path() -> None:
+    prepend_path(portable_node_bin())
+    if os.name == "nt":
+        for directory in (
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "nodejs",
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "nodejs",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python312",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python312" / "Scripts",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python313",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python313" / "Scripts",
+        ):
+            prepend_path(directory)
+
+
+def command_version(exe: str, args: list[str]) -> str:
+    try:
+        return subprocess.check_output([exe, *args], text=True, stderr=subprocess.DEVNULL, timeout=20).strip()
+    except Exception:
+        return ""
+
+
+def pip_available(exe: str | None = None) -> bool:
+    completed = subprocess.run(
+        [exe or sys.executable, "-m", "pip", "--version"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return completed.returncode == 0
+
+
+def node_major() -> int | None:
+    node = which("node")
+    if not node:
+        return None
+    ver = command_version(node, ["-v"]).lstrip("v")
+    if not ver:
+        return None
+    try:
+        return int(ver.split(".")[0])
+    except ValueError:
+        return None
+
+
+def node_ready() -> bool:
+    major = node_major()
+    return bool(which("node") and which("npm") and major is not None and major >= 18)
+
+
+def machine_arch() -> str:
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"}:
+        return "x64"
+    if machine in {"aarch64", "arm64"}:
+        return "arm64"
+    if machine in {"x86", "i386", "i686"}:
+        return "x86"
+    return machine
+
+
+def download(url: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    log(f"下载 {url}")
+    request = urllib.request.Request(url, headers={"User-Agent": "order-bom-deploy"})
+    with urllib.request.urlopen(request, timeout=180) as response, dest.open("wb") as handle:
+        shutil.copyfileobj(response, handle)
+
+
+def run_quiet(cmd: list[str]) -> bool:
+    completed = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return completed.returncode == 0
+
+
+def can_sudo() -> bool:
+    if os.name == "nt":
+        return False
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        return True
+    return bool(which("sudo") and run_quiet(["sudo", "-n", "true"]))
+
+
+def run_root(cmd: list[str]) -> bool:
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        full = cmd
+    elif which("sudo"):
+        full = ["sudo", "-n", *cmd]
+    else:
+        return False
+    log(" ".join(full))
+    return subprocess.run(full).returncode == 0
+
+
+def install_python_packages_linux(packages: list[str]) -> bool:
+    if not which("apt-get") or not can_sudo():
+        return False
+    if not run_root(["apt-get", "update"]):
+        return False
+    return run_root(["apt-get", "install", "-y", *packages])
+
+
+def install_with_winget(package_id: str) -> bool:
+    winget = which("winget")
+    if not winget:
+        return False
+    log(f"正在通过 winget 安装 {package_id} ...")
+    completed = subprocess.run(
+        [
+            winget,
+            "install",
+            "-e",
+            "--id",
+            package_id,
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ]
+    )
+    refresh_runtime_path()
+    return completed.returncode == 0
+
+
+def find_usable_python() -> str | None:
+    refresh_runtime_path()
+    candidates: list[str] = [sys.executable]
+    if os.name == "nt":
+        try:
+            listed = subprocess.check_output(
+                ["py", "-0p"],
+                text=True,
+                stderr=subprocess.STDOUT,
+                errors="replace",
+                timeout=15,
+            )
+            candidates.extend(re.findall(r"[A-Za-z]:\\[^\r\n]*?python\.exe", listed, flags=re.I))
+        except Exception:
+            pass
+        roots = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")),
+        ]
+        for root in roots:
+            if root.exists():
+                candidates.extend(str(p) for p in root.glob("Python*/python.exe"))
+    for name in ("python3", "python", "python3.12", "python3.11", "python3.10"):
+        found = which(name)
+        if found:
+            candidates.append(found)
+    seen: set[str] = set()
+    for cand in candidates:
+        path = str(Path(cand))
+        key = path.lower()
+        if key in seen or not Path(path).exists():
+            continue
+        seen.add(key)
+        if usable_python(path):
+            return path
+    return None
+
+
+def reexec(exe: str) -> None:
+    if Path(exe).resolve() == Path(sys.executable).resolve():
+        return
+    log(f"改用已安装的 Python: {exe}")
+    env = os.environ.copy()
+    raise SystemExit(subprocess.call([exe, str(Path(__file__).resolve()), *sys.argv[1:]], env=env))
+
+
+def install_python() -> None:
+    log("正在自动安装 Python 3.10+ ...")
+    if os.name == "nt":
+        if not install_with_winget("Python.Python.3.12"):
+            arch = machine_arch()
+            if arch == "arm64":
+                filename = f"python-{PYTHON_INSTALLER_VERSION}-arm64.exe"
+            elif arch == "x86":
+                filename = f"python-{PYTHON_INSTALLER_VERSION}.exe"
+            else:
+                filename = f"python-{PYTHON_INSTALLER_VERSION}-amd64.exe"
+            installer = RUNTIME_DIR / filename
+            download(f"https://www.python.org/ftp/python/{PYTHON_INSTALLER_VERSION}/{filename}", installer)
+            log("正在静默安装 Python ...")
+            completed = subprocess.run(
+                [
+                    str(installer),
+                    "/quiet",
+                    "InstallAllUsers=0",
+                    "PrependPath=1",
+                    "Include_launcher=1",
+                    "Include_pip=1",
+                    "Include_test=0",
+                ]
+            )
+            if completed.returncode != 0:
+                fail("Python 自动安装失败。")
+        refresh_runtime_path()
+        return
+    if sys.platform == "darwin" and which("brew"):
+        log("正在通过 Homebrew 安装 Python ...")
+        subprocess.run(["brew", "install", "python@3.12"])
+        refresh_runtime_path()
+        return
+    if install_python_packages_linux(["python3", "python3-pip", "python3-venv"]):
+        refresh_runtime_path()
+        return
+    fail("无法自动安装 Python 3.10+。请安装后重新运行一键部署。")
+
+
+def ensure_python() -> None:
+    if sys.version_info >= (3, 10):
+        return
+    log(f"当前 Python {sys.version.split()[0]} 低于 3.10，开始自动配置...")
+    found = find_usable_python()
+    if found and Path(found).resolve() != Path(sys.executable).resolve():
+        reexec(found)
+    install_python()
+    found = find_usable_python()
+    if not found:
+        fail("自动安装后仍未找到 Python 3.10+。")
+    reexec(found)
+    if sys.version_info < (3, 10):
+        fail(f"Python 版本过低，需要 3.10+，当前 {sys.version.split()[0]}")
+
+
+def ensure_pip() -> None:
+    if pip_available():
+        return
+    log("当前 Python 缺少 pip，正在自动修复...")
+    subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"])
+    if pip_available():
+        log("pip 已修复。")
+        return
+    if os.name != "nt" and sys.platform != "darwin":
+        install_python_packages_linux(["python3-pip", "python3-venv"])
+    if sys.platform == "darwin" and which("brew"):
+        subprocess.run(["brew", "install", "python@3.12"])
+    if not pip_available():
+        fail("无法自动安装 pip。请修复当前 Python 的 pip 后重试。")
+    log("pip 已安装。")
+
+
+def ensure_venv_support() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", "import venv, ensurepip"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    if completed.returncode == 0:
+        return
+    log("当前 Python 缺少 venv，尝试自动补齐...")
+    if os.name != "nt" and sys.platform != "darwin":
+        install_python_packages_linux(["python3-venv"])
+    # venv is optional because backend dependencies can fall back to backend/.deps.
+
+
+def node_download_spec() -> tuple[str, str]:
+    arch = machine_arch()
+    if os.name == "nt":
+        if arch == "arm64":
+            triple = "win-arm64"
+        elif arch == "x86":
+            triple = "win-x86"
+        else:
+            triple = "win-x64"
+        filename = f"node-v{NODE_VERSION}-{triple}.zip"
+    elif sys.platform == "darwin":
+        triple = "darwin-arm64" if arch == "arm64" else "darwin-x64"
+        filename = f"node-v{NODE_VERSION}-{triple}.tar.xz"
+    else:
+        if arch not in {"x64", "arm64"}:
+            fail(f"当前 CPU 架构暂不支持自动安装 Node.js: {arch}")
+        triple = f"linux-{arch}"
+        filename = f"node-v{NODE_VERSION}-{triple}.tar.xz"
+    return f"https://nodejs.org/dist/v{NODE_VERSION}/{filename}", filename
+
+
+def install_portable_node() -> None:
+    url, filename = node_download_spec()
+    archive = RUNTIME_DIR / filename
+    extract_dir = RUNTIME_DIR / "node-extract"
+    target = RUNTIME_DIR / "node"
+    log(f"正在下载便携版 Node.js {NODE_VERSION} ...")
+    download(url, archive)
+    if extract_dir.exists():
+        shutil.rmtree(extract_dir)
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    if filename.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zipped:
+            zipped.extractall(extract_dir)
+    else:
+        with tarfile.open(archive, "r:xz") as tar:
+            tar.extractall(extract_dir)
+    children = [path for path in extract_dir.iterdir() if path.is_dir()]
+    if not children:
+        fail("Node.js 安装包解压失败。")
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.move(str(children[0]), str(target))
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    archive.unlink(missing_ok=True)
+    refresh_runtime_path()
+
+
+def install_node() -> None:
+    # Prefer a project-local runtime so one-click deploy does not require admin rights.
+    try:
+        install_portable_node()
+        if node_ready():
+            return
+    except Exception as exc:
+        log(f"便携版 Node.js 安装未完成: {exc}")
+
+    if os.name == "nt" and install_with_winget("OpenJS.NodeJS.LTS") and node_ready():
+        return
+    if sys.platform == "darwin" and which("brew"):
+        log("正在通过 Homebrew 安装 Node.js ...")
+        subprocess.run(["brew", "install", "node"])
+        refresh_runtime_path()
+        if node_ready():
+            return
+    if os.name != "nt" and sys.platform != "darwin" and which("apt-get") and can_sudo():
+        log("正在通过 apt 安装 Node.js ...")
+        if install_python_packages_linux(["nodejs", "npm"]):
+            refresh_runtime_path()
+            if node_ready():
+                return
+    fail("无法自动安装 Node.js 18+。请检查网络后重试。")
+
+
+def ensure_node() -> None:
+    refresh_runtime_path()
+    if node_ready():
+        return
+    major = node_major()
+    if major is not None and major < 18:
+        log(f"当前 Node.js 版本过低（{major}），需要 18+，开始自动配置...")
+    elif not which("node"):
+        log("未检测到 Node.js，开始自动配置...")
+    elif not which("npm"):
+        log("未检测到 npm，开始自动配置...")
+    else:
+        log("Node.js 环境不完整，开始自动配置...")
+    install_node()
+    refresh_runtime_path()
+    if not node_ready():
+        fail("自动配置后 Node.js 仍不可用。")
+
+
+def report_runtime() -> list[str]:
+    missing: list[str] = []
+    if sys.version_info < (3, 10):
+        missing.append(f"Python 3.10+（当前 {sys.version.split()[0]}）")
+        log(f"Python: 不符合，当前 {sys.version.split()[0]}")
+    else:
+        log(f"Python: {sys.executable} ({sys.version.split()[0]}, {bitness()} 位)")
+    if pip_available():
+        log(f"pip: {command_version(sys.executable, ['-m', 'pip', '--version'])}")
+    else:
+        missing.append("pip")
+        log("pip: 缺失")
+    node = which("node")
+    npm = which("npm")
+    if node and npm and node_ready():
+        log(f"Node.js: {command_version(node, ['-v'])}")
+        log(f"npm: {command_version(npm, ['-v'])}")
+    else:
+        if not node:
+            missing.append("Node.js 18+")
+            log("Node.js: 缺失")
+        elif not node_ready():
+            missing.append("Node.js 18+")
+            log(f"Node.js: 不符合，当前 {command_version(node, ['-v']) or '未知'}")
+        if node and not npm:
+            missing.append("npm")
+            log("npm: 缺失")
+    return missing
+
+
+def ensure_runtime() -> None:
+    refresh_runtime_path()
+    log("======== 环境检测 ========")
+    missing = report_runtime()
+    if not missing:
+        log("环境已满足，无需额外安装运行环境。")
+        return
+    log("环境不符合，缺少: " + "、".join(missing))
+    log("======== 自动配置缺失环境 ========")
+    ensure_python()
+    ensure_pip()
+    ensure_venv_support()
+    ensure_node()
+    log("======== 复查运行环境 ========")
+    still_missing = report_runtime()
+    if still_missing:
+        fail("自动配置后仍缺少: " + "、".join(still_missing))
+    log("缺失环境已自动配置完成。")
+
+
 def check_python() -> None:
     if sys.version_info < (3, 10):
         fail(f"Python 版本过低，需要 3.10+，当前 {sys.version.split()[0]}")
     log(f"Python: {sys.executable} ({sys.version.split()[0]}, {bitness()} 位)")
-    pip = subprocess.run(
-        [sys.executable, "-m", "pip", "--version"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if pip.returncode != 0:
+    if not pip_available():
         fail("当前 Python 没有 pip，请先安装或修复 pip。")
 
 
@@ -411,6 +824,7 @@ def port_free(host: str, port: int) -> bool:
 
 
 def check_only() -> None:
+    refresh_runtime_path()
     log("======== 环境检测 ========")
     check_python()
     check_node()
@@ -441,15 +855,13 @@ def main() -> None:
     port = int(os.environ.get("PORT", "8000"))
 
     prefer_64bit_python()
+    refresh_runtime_path()
 
     if args.check_only:
         check_only()
         return
 
-    log("======== 环境检测 ========")
-    check_python()
-    check_node()
-    log("环境检测通过。")
+    ensure_runtime()
     log("")
 
     log("======== 后端依赖 ========")
