@@ -23,7 +23,8 @@
 - Windows 依次尝试 `py -3` / `python` / `python3`；若当前是 32 位且本机有 64 位 Python，会自动改用 64 位
 - 缺少 Python 时，Windows 会尝试 winget 或官方安装包；Linux 在有管理员权限时尝试 apt；macOS 在已安装 Homebrew 时尝试安装
 - 缺少 pip 时，先用当前 Python 自带的 `ensurepip` 修复
-- 缺少 Node.js 18+ 或 npm 时，优先下载便携版到 `.deploy/runtime/node`，不要求管理员权限；下载失败时再尝试 winget、Homebrew 或 apt
+- 缺少 Node.js 18+ 或 npm 时，优先下载便携版到 `.deploy/runtime/node`，不要求管理员权限；下载会依次尝试国内镜像和官方地址，失败时再尝试 winget、Homebrew 或 apt
+- Windows 会跳过 Microsoft Store 的 python 占位程序，并在常见安装目录中查找已安装的 Python；启动前如果缺少 Python 或 Node.js，都会先自动配置
 - 登录令牌使用标准库实现，不再依赖需要编译的 `cryptography` 包，便于在 Windows 上直接安装预编译依赖
 
 依赖策略：

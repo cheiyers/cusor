@@ -28,6 +28,19 @@ def test_node_download_spec_points_to_nodejs_dist():
     assert url.startswith(f"https://nodejs.org/dist/v{launch.NODE_VERSION}/")
     assert filename.startswith(f"node-v{launch.NODE_VERSION}-")
     assert filename.endswith(".zip") or filename.endswith(".tar.xz")
+    urls, same_name = launch.node_download_urls()
+    assert same_name == filename
+    assert any("npmmirror.com" in item for item in urls)
+    assert any("nodejs.org" in item for item in urls)
+
+
+def test_windows_cmd_wraps_batch_files(monkeypatch):
+    launch = load_launch()
+    monkeypatch.setattr(launch.os, "name", "nt")
+    wrapped = launch.windows_cmd([r"C:\Program Files\nodejs\npm.cmd", "install"])
+    assert wrapped[:3] == ["cmd.exe", "/d", "/c"]
+    assert "npm.cmd" in wrapped[3]
+    assert launch.windows_cmd(["python", "-V"]) == ["python", "-V"]
 
 
 def test_report_runtime_marks_missing_node(monkeypatch):

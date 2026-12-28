@@ -44,9 +44,20 @@ def fail(msg: str, code: int = 1) -> None:
     raise SystemExit(code)
 
 
+def windows_cmd(cmd: list[str]) -> list[str]:
+    """Run Windows .cmd/.bat tools through cmd.exe so npm.cmd can start."""
+    if os.name != "nt" or not cmd:
+        return cmd
+    exe = cmd[0]
+    if exe.lower().endswith((".cmd", ".bat")):
+        return ["cmd.exe", "/d", "/c", subprocess.list2cmdline(cmd)]
+    return cmd
+
+
 def run(cmd: list[str], cwd: Path | None = None, env: dict | None = None) -> None:
+    actual = windows_cmd(cmd)
     log(" ".join(cmd))
-    completed = subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env)
+    completed = subprocess.run(actual, cwd=str(cwd) if cwd else None, env=env)
     if completed.returncode != 0:
         fail(f"命令执行失败: {' '.join(cmd)}")
 
@@ -243,7 +254,12 @@ def refresh_runtime_path() -> None:
 
 def command_version(exe: str, args: list[str]) -> str:
     try:
-        return subprocess.check_output([exe, *args], text=True, stderr=subprocess.DEVNULL, timeout=20).strip()
+        return subprocess.check_output(
+            windows_cmd([exe, *args]),
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+        ).strip()
     except Exception:
         return ""
 
@@ -270,9 +286,16 @@ def node_major() -> int | None:
         return None
 
 
+def npm_ready() -> bool:
+    npm = which("npm")
+    if not npm:
+        return False
+    return bool(command_version(npm, ["-v"]))
+
+
 def node_ready() -> bool:
     major = node_major()
-    return bool(which("node") and which("npm") and major is not None and major >= 18)
+    return bool(which("node") and npm_ready() and major is not None and major >= 18)
 
 
 def machine_arch() -> str:
@@ -292,6 +315,23 @@ def download(url: str, dest: Path) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "order-bom-deploy"})
     with urllib.request.urlopen(request, timeout=180) as response, dest.open("wb") as handle:
         shutil.copyfileobj(response, handle)
+
+
+def download_first(urls: list[str], dest: Path) -> None:
+    errors: list[str] = []
+    for url in urls:
+        try:
+            if dest.exists():
+                dest.unlink()
+            download(url, dest)
+            if dest.exists() and dest.stat().st_size > 1024:
+                return
+            errors.append(f"{url}: 文件不完整")
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            if dest.exists():
+                dest.unlink()
+    fail("下载失败，已尝试: " + " | ".join(errors))
 
 
 def run_quiet(cmd: list[str]) -> bool:
@@ -405,7 +445,14 @@ def install_python() -> None:
             else:
                 filename = f"python-{PYTHON_INSTALLER_VERSION}-amd64.exe"
             installer = RUNTIME_DIR / filename
-            download(f"https://www.python.org/ftp/python/{PYTHON_INSTALLER_VERSION}/{filename}", installer)
+            download_first(
+                [
+                    f"https://registry.npmmirror.com/-/binary/python/{PYTHON_INSTALLER_VERSION}/{filename}",
+                    f"https://mirrors.huaweicloud.com/python/{PYTHON_INSTALLER_VERSION}/{filename}",
+                    f"https://www.python.org/ftp/python/{PYTHON_INSTALLER_VERSION}/{filename}",
+                ],
+                installer,
+            )
             log("正在静默安装 Python ...")
             completed = subprocess.run(
                 [
@@ -501,13 +548,21 @@ def node_download_spec() -> tuple[str, str]:
     return f"https://nodejs.org/dist/v{NODE_VERSION}/{filename}", filename
 
 
+def node_download_urls() -> tuple[list[str], str]:
+    _url, filename = node_download_spec()
+    return [
+        f"https://npmmirror.com/mirrors/node/v{NODE_VERSION}/{filename}",
+        f"https://nodejs.org/dist/v{NODE_VERSION}/{filename}",
+    ], filename
+
+
 def install_portable_node() -> None:
-    url, filename = node_download_spec()
+    urls, filename = node_download_urls()
     archive = RUNTIME_DIR / filename
     extract_dir = RUNTIME_DIR / "node-extract"
     target = RUNTIME_DIR / "node"
     log(f"正在下载便携版 Node.js {NODE_VERSION} ...")
-    download(url, archive)
+    download_first(urls, archive)
     if extract_dir.exists():
         shutil.rmtree(extract_dir)
     extract_dir.mkdir(parents=True, exist_ok=True)
@@ -597,9 +652,9 @@ def report_runtime() -> list[str]:
         elif not node_ready():
             missing.append("Node.js 18+")
             log(f"Node.js: 不符合，当前 {command_version(node, ['-v']) or '未知'}")
-        if node and not npm:
+        if not npm_ready():
             missing.append("npm")
-            log("npm: 缺失")
+            log("npm: 缺失或无法运行")
     return missing
 
 

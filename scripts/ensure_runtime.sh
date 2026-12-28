@@ -75,10 +75,23 @@ install_node_portable() {
     *) return 1 ;;
   esac
   version="20.19.0"
-  url="https://nodejs.org/dist/v${version}/node-v${version}-${triple}.tar.xz"
   archive="$RUNTIME/node.tar.xz"
   log "未检测到 Node.js 18+，正在下载便携版 Node.js ${version}..."
-  curl -fsSL "$url" -o "$archive"
+  downloaded=0
+  for url in \
+    "https://npmmirror.com/mirrors/node/v${version}/node-v${version}-${triple}.tar.xz" \
+    "https://nodejs.org/dist/v${version}/node-v${version}-${triple}.tar.xz"
+  do
+    if curl -fsSL "$url" -o "$archive"; then
+      downloaded=1
+      break
+    fi
+    log "下载失败: $url"
+  done
+  if [[ "$downloaded" -ne 1 ]]; then
+    log "Node.js 安装包下载失败。"
+    return 1
+  fi
   rm -rf "$RUNTIME/node" "$RUNTIME/node-extract"
   mkdir -p "$RUNTIME/node-extract"
   tar -xJf "$archive" -C "$RUNTIME/node-extract"
