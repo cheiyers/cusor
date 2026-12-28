@@ -5,8 +5,16 @@ chcp 65001 >nul
 
 echo ======== 检查运行环境 ========
 call :refresh_path
-call :find_python
-call :find_node
+if exist "%~dp0vendor\runtime\python\python.exe" (
+  set "PYTHON_CMD="%~dp0vendor\runtime\python\python.exe""
+  echo 使用项目内置 Python。
+)
+if not defined PYTHON_CMD call :find_python
+if exist "%~dp0frontend\dist\index.html" (
+  set "NODE_OK=1"
+  echo 前端已构建，运行时不需要 Node.js。
+)
+if not defined NODE_OK call :find_node
 if not defined PYTHON_CMD goto :setup
 if not defined NODE_OK goto :setup
 goto :launch
@@ -35,7 +43,11 @@ if not defined NODE_OK (
 )
 
 :launch
-%PYTHON_CMD% "%~dp0scripts\launch.py" %*
+if "%PYTHON_CMD%"=="py -3" (
+  py -3 "%~dp0scripts\launch.py" %*
+) else (
+  %PYTHON_CMD% "%~dp0scripts\launch.py" %*
+)
 if errorlevel 1 (
   echo.
   echo 部署失败。请把上面的报错信息发给管理员排查。

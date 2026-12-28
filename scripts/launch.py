@@ -26,6 +26,10 @@ RUNTIME_DIR = STAMP_DIR / "runtime"
 VENV_DIR = BACKEND / ".venv"
 DEPS_DIR = BACKEND / ".deps"
 REQ_FILE = BACKEND / "requirements.txt"
+VENDOR_DIR = ROOT / "vendor"
+WHEEL_DIR = VENDOR_DIR / "wheels"
+PACKAGE_DIR = STAMP_DIR / "packages"
+BUNDLED_PYTHON = VENDOR_DIR / "runtime" / "python" / ("python.exe" if os.name == "nt" else "python")
 NODE_VERSION = "20.19.0"
 PYTHON_INSTALLER_VERSION = "3.12.8"
 
@@ -123,6 +127,116 @@ def venv_python() -> Path:
     if os.name == "nt":
         return VENV_DIR / "Scripts" / "python.exe"
     return VENV_DIR / "bin" / "python"
+
+
+def frontend_bundled() -> bool:
+    return (FRONTEND / "dist" / "index.html").exists()
+
+
+def bundled_python() -> Path | None:
+    if os.name == "nt" and BUNDLED_PYTHON.exists():
+        return BUNDLED_PYTHON
+    return None
+
+
+def wheel_supported(filename: str) -> bool:
+    name = filename.lower()
+    if not name.endswith(".whl"):
+        return False
+    if name.endswith("-none-any.whl"):
+        return True
+    version_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+    abi_ok = version_tag in name or "abi3" in name or "-py3-" in name
+    if not abi_ok:
+        return False
+    if os.name == "nt":
+        if bitness() == 32:
+            return "win32" in name and "win_amd64" not in name
+        return "win_amd64" in name
+    machine = platform.machine().lower()
+    if machine in {"x86_64", "amd64"}:
+        return "manylinux" in name and "x86_64" in name
+    if machine in {"aarch64", "arm64"}:
+        return "manylinux" in name and "aarch64" in name
+    return False
+
+
+def selected_wheels() -> list[Path]:
+    if not WHEEL_DIR.exists():
+        return []
+    return sorted(path for path in WHEEL_DIR.glob("*.whl") if wheel_supported(path.name))
+
+
+def extract_wheel(wheel: Path, dest: Path) -> None:
+    with zipfile.ZipFile(wheel) as zipped:
+        for info in zipped.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            target = name
+            if ".data/" in name:
+                rest = name.split(".data/", 1)[1]
+                kind, _, remainder = rest.partition("/")
+                if kind not in {"purelib", "platlib"} or not remainder:
+                    continue
+                target = remainder
+            out = dest / target
+            out.parent.mkdir(parents=True, exist_ok=True)
+            with zipped.open(info) as source, out.open("wb") as handle:
+                shutil.copyfileobj(source, handle)
+
+
+def vendor_stamp() -> str:
+    digest = hashlib.sha256()
+    for wheel in selected_wheels():
+        digest.update(wheel.name.encode())
+        digest.update(str(wheel.stat().st_size).encode())
+    digest.update(f"{sys.version_info.major}.{sys.version_info.minor}.{bitness()}".encode())
+    return digest.hexdigest()
+
+
+def prepare_bundled_python() -> None:
+    exe = bundled_python()
+    if exe is None:
+        return
+    pth_files = list(exe.parent.glob("python*._pth"))
+    if not pth_files:
+        return
+    zip_name = "python312.zip"
+    for candidate in exe.parent.glob("python*.zip"):
+        zip_name = candidate.name
+        break
+    lines = [zip_name, ".", str(PACKAGE_DIR), str(BACKEND), "import site"]
+    pth_files[0].write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def unpack_vendor_packages(force: bool = False) -> bool:
+    wheels = selected_wheels()
+    if not wheels:
+        return False
+    stamp = vendor_stamp()
+    if not force and read_stamp("vendor-packages.sha") == stamp and PACKAGE_DIR.exists():
+        return True
+    if PACKAGE_DIR.exists():
+        shutil.rmtree(PACKAGE_DIR)
+    PACKAGE_DIR.mkdir(parents=True, exist_ok=True)
+    log(f"正在从项目目录安装离线依赖，共 {len(wheels)} 个包...")
+    for wheel in wheels:
+        extract_wheel(wheel, PACKAGE_DIR)
+    write_stamp("vendor-packages.sha", stamp)
+    return True
+
+
+def prefer_bundled_python() -> None:
+    exe = bundled_python()
+    if exe is None:
+        return
+    if Path(sys.executable).resolve() == exe.resolve():
+        prepare_bundled_python()
+        return
+    log(f"使用项目内置 Python: {exe}")
+    prepare_bundled_python()
+    raise SystemExit(subprocess.call([str(exe), str(Path(__file__).resolve()), *sys.argv[1:]]))
 
 
 def python_ok(exe: str | Path, extra_path: Path | None = None) -> bool:
@@ -637,9 +751,14 @@ def report_runtime() -> list[str]:
         log(f"Python: {sys.executable} ({sys.version.split()[0]}, {bitness()} 位)")
     if pip_available():
         log(f"pip: {command_version(sys.executable, ['-m', 'pip', '--version'])}")
+    elif selected_wheels():
+        log(f"pip: 当前解释器没有 pip，将使用项目内离线依赖包 {len(selected_wheels())} 个")
     else:
         missing.append("pip")
         log("pip: 缺失")
+    if frontend_bundled():
+        log("前端: 已包含构建产物，运行时不需要 Node.js")
+        return missing
     node = which("node")
     npm = which("npm")
     if node and npm and node_ready():
@@ -668,9 +787,11 @@ def ensure_runtime() -> None:
     log("环境不符合，缺少: " + "、".join(missing))
     log("======== 自动配置缺失环境 ========")
     ensure_python()
-    ensure_pip()
-    ensure_venv_support()
-    ensure_node()
+    if not selected_wheels():
+        ensure_pip()
+        ensure_venv_support()
+    if not frontend_bundled():
+        ensure_node()
     log("======== 复查运行环境 ========")
     still_missing = report_runtime()
     if still_missing:
@@ -682,11 +803,14 @@ def check_python() -> None:
     if sys.version_info < (3, 10):
         fail(f"Python 版本过低，需要 3.10+，当前 {sys.version.split()[0]}")
     log(f"Python: {sys.executable} ({sys.version.split()[0]}, {bitness()} 位)")
-    if not pip_available():
+    if not pip_available() and not selected_wheels():
         fail("当前 Python 没有 pip，请先安装或修复 pip。")
 
 
 def check_node() -> None:
+    if frontend_bundled():
+        log("前端: 已包含构建产物，运行时不需要 Node.js")
+        return
     node = which("node")
     npm = which("npm")
     if not node:
@@ -760,6 +884,15 @@ def ensure_backend(force: bool) -> tuple[str, dict]:
         if venv_py.exists():
             candidates.append((str(venv_py), DEPS_DIR))
 
+    if selected_wheels():
+        unpack_vendor_packages(force)
+        prepare_bundled_python()
+        if python_ok(sys.executable, PACKAGE_DIR):
+            env["PYTHONPATH"] = str(PACKAGE_DIR) + os.pathsep + str(BACKEND)
+            log(f"已使用项目内离线依赖。解释器: {sys.executable}")
+            return sys.executable, env
+        log("项目内离线依赖未能直接导入，改为其他安装方式。")
+
     if not force:
         for exe, extra in candidates:
             if python_ok(exe, extra):
@@ -825,6 +958,10 @@ def try_install_venv() -> str | None:
 
 
 def ensure_frontend(force: bool) -> None:
+    if frontend_bundled() and not force and not node_ready():
+        log("前端构建产物已在项目目录中，跳过 npm install 和构建。")
+        return
+
     fe_hash = frontend_hash()
     stamp = read_stamp("frontend-deps.sha")
     vite = vite_bin()
@@ -887,6 +1024,8 @@ def check_only() -> None:
         log("后端依赖: 已可用，启动时将跳过下载")
     elif DEPS_DIR.exists() and python_ok(sys.executable, DEPS_DIR):
         log("后端依赖: 已可用（backend/.deps），启动时将跳过下载")
+    elif selected_wheels():
+        log(f"后端依赖: 项目目录已包含 {len(selected_wheels())} 个离线包，启动时直接使用")
     else:
         log("后端依赖: 尚未就绪，首次启动会安装一次")
     if vite_bin().exists():
@@ -909,8 +1048,10 @@ def main() -> None:
     host = os.environ.get("HOST", "0.0.0.0")
     port = int(os.environ.get("PORT", "8000"))
 
+    prefer_bundled_python()
     prefer_64bit_python()
     refresh_runtime_path()
+    prepare_bundled_python()
 
     if args.check_only:
         check_only()

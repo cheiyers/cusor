@@ -34,6 +34,20 @@ def test_node_download_spec_points_to_nodejs_dist():
     assert any("nodejs.org" in item for item in urls)
 
 
+def test_vendor_wheels_unpack_for_current_python(tmp_path, monkeypatch):
+    launch = load_launch()
+    wheels = launch.selected_wheels()
+    assert wheels, "项目目录中应包含当前平台可用的离线依赖包"
+    dest = tmp_path / "packages"
+    dest.mkdir()
+    for wheel in wheels:
+        launch.extract_wheel(wheel, dest)
+    monkeypatch.syspath_prepend(str(dest))
+    import fastapi  # noqa: F401
+    import uvicorn  # noqa: F401
+    import sqlalchemy  # noqa: F401
+
+
 def test_windows_cmd_wraps_batch_files(monkeypatch):
     launch = load_launch()
     monkeypatch.setattr(launch.os, "name", "nt")
@@ -49,5 +63,16 @@ def test_report_runtime_marks_missing_node(monkeypatch):
     monkeypatch.setattr(launch, "node_ready", lambda: False)
     monkeypatch.setattr(launch, "pip_available", lambda exe=None: True)
     monkeypatch.setattr(launch, "command_version", lambda exe, args: "pip 24.0")
+    monkeypatch.setattr(launch, "frontend_bundled", lambda: False)
     missing = launch.report_runtime()
     assert "Node.js 18+" in missing
+
+
+def test_bundled_frontend_does_not_require_node(monkeypatch):
+    launch = load_launch()
+    monkeypatch.setattr(launch, "which", lambda name: None)
+    monkeypatch.setattr(launch, "node_ready", lambda: False)
+    monkeypatch.setattr(launch, "pip_available", lambda exe=None: True)
+    monkeypatch.setattr(launch, "command_version", lambda exe, args: "pip 24.0")
+    monkeypatch.setattr(launch, "frontend_bundled", lambda: True)
+    assert launch.report_runtime() == []

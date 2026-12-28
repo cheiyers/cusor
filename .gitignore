@@ -8,7 +8,6 @@ backend/.venv/
 backend/.deps/
 *.db
 node_modules/
-frontend/dist/
 .deploy/
 .DS_Store
 .env
