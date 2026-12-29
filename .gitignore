@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+!vendor/runtime/python/*.pyd
+.pytest_cache/
+.venv/
+venv/
+backend/data/
+backend/.venv/
+backend/.deps/
+*.db
+node_modules/
+.deploy/
+.DS_Store
+.env
+*.log
