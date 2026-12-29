@@ -1,49 +1,108 @@
-import { useEffect, useState } from 'react'
-import { Link, Navigate, Route, Routes, useParams } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { api, clearAuth, getProfile, getToken, setAuth } from './api'
+import { clearAllDrafts, draftModules, usePersistedState } from './drafts'
 import './App.css'
+
+const NAV_GROUPS = [
+  {
+    title: '业务',
+    links: [
+      ['/', '首页', 'home'],
+      ['/orders', '订单', 'orders'],
+    ],
+  },
+  {
+    title: '主数据',
+    links: [
+      ['/materials', '物料', 'materials'],
+      ['/boms', 'BOM', 'boms'],
+      ['/params', '参数字典', 'params'],
+    ],
+  },
+  {
+    title: '输出',
+    links: [
+      ['/customers', '客户/模板', 'customers'],
+      ['/export-templates', '导出模板', 'exports'],
+    ],
+  },
+]
+
+function pageId(path) {
+  if (path === '/') return 'home'
+  if (/^\/orders\/\d+/.test(path)) return 'order-detail'
+  if (path.startsWith('/orders')) return 'orders'
+  if (path.startsWith('/materials')) return 'materials'
+  if (path.startsWith('/boms')) return 'boms'
+  if (path.startsWith('/params')) return 'params'
+  if (path.startsWith('/customers')) return 'customers'
+  if (path.startsWith('/export-templates')) return 'exports'
+  return 'home'
+}
 
 function Shell({ children }) {
   const profile = getProfile()
+  const location = useLocation()
   const path = location.pathname
-  const links = [
-    ['/', '首页'],
-    ['/orders', '订单'],
-    ['/materials', '物料'],
-    ['/params', '参数字典'],
-    ['/boms', 'BOM'],
-    ['/customers', '客户/模板'],
-    ['/export-templates', '导出模板'],
-  ]
+  const [drafts, setDrafts] = useState(() => draftModules())
+  useEffect(() => {
+    const sync = () => setDrafts(draftModules())
+    window.addEventListener('bom-draft', sync)
+    return () => window.removeEventListener('bom-draft', sync)
+  }, [])
   return (
     <div className="layout">
       <aside className="sidebar">
         <h1>BOM 物料需求</h1>
         <nav>
-          {links.map(([to, label]) => (
-            <Link key={to} to={to} className={path === to || (to !== '/' && path.startsWith(to)) ? 'active' : ''}>
-              {label}
-            </Link>
+          {NAV_GROUPS.map((group) => (
+            <div key={group.title} className="nav-group">
+              <div className="nav-title">{group.title}</div>
+              {group.links.map(([to, label, module]) => (
+                <Link key={to} to={to} className={pageId(path) === pageId(to) ? 'active' : ''}>
+                  <span>{label}</span>
+                  {drafts.has(module) && <i className="draft-dot" title="有未保存内容" />}
+                </Link>
+              ))}
+            </div>
           ))}
+        </nav>
+        <div className="sidebar-foot">
+          <div className="who">{profile.display_name || profile.username} · {ROLE_LABEL[profile.role] || profile.role}</div>
           <button
             className="linkish"
             onClick={() => {
               clearAuth()
+              clearAllDrafts()
               window.location.assign('/')
             }}
           >
-            退出 ({profile.username}/{profile.role})
+            退出
           </button>
-        </nav>
+        </div>
       </aside>
       <main className="content">{children}</main>
     </div>
   )
 }
 
-function RequireAuth({ children }) {
-  if (!getToken()) return <Navigate to="/login" replace />
-  return <Shell>{children}</Shell>
+function DraftNotice({ show, onDiscard }) {
+  if (!show) return null
+  return (
+    <div className="draft-notice">
+      <span>已恢复未保存的内容。切换模块或刷新后仍会保留，保存后才写入系统。</span>
+      <button type="button" className="secondary" onClick={onDiscard}>放弃草稿</button>
+    </div>
+  )
+}
+
+function KeepAlive({ id, active, children }) {
+  return (
+    <div className="page-pane" hidden={active !== id} aria-hidden={active !== id}>
+      {children}
+    </div>
+  )
 }
 
 const MATERIAL_HEADERS = [
@@ -65,6 +124,15 @@ const BOM_LINE_HEADERS = [
 ]
 
 const STATUS_LABEL = { draft: '草稿', active: '生效', changing: '变更', inactive: '停用', obsolete: '作废' }
+const ROLE_LABEL = { master_data: '主数据', order_clerk: '接单', viewer: '只读' }
+const MATERIAL_TYPE_LABEL = { finished: '成品', semi: '半成品', raw: '原材料', phantom: '虚拟件' }
+const LINE_STATUS_LABEL = { pending: '待确认', invalid: '校验失败', success: '成功', failed: '失败', stale: '待重算' }
+const ORDER_LIST_PRIMARY = ['订单号', '客户名称', 'HL物料号', '产品名称', '规格型号', '数量', '参数', '项目名称']
+const ORDER_HEADER_KEYS = ['customer_order_no', 'order_date', 'customer_name', 'project_name']
+const ORDER_LINE_PRIMARY = ['material_code', 'customer_material_code', 'product_name', 'spec', 'unit', 'quantity', 'delivery_date', 'param_raw', 'remark']
+function blankText(value) {
+  return !String(value ?? '').trim()
+}
 const ORDER_STATUS_LABEL = {
   draft_pending: '待确认',
   calculating: '计算中',
@@ -120,12 +188,19 @@ function HomePage({ onAuthed }) {
   const [username, setUsername] = useState('clerk')
   const [password, setPassword] = useState('clerk123')
   const [loginError, setLoginError] = useState('')
-  const [step, setStep] = useState(loggedIn ? 'master' : 'login')
+  const emptyHeader = { customer_order_no: '', customer_name: '', order_date: '', project_name: '' }
+  const emptyLine = { material_code: '', quantity: 1, param_raw: '' }
+  const [step, setStep, clearStep] = usePersistedState('home.step', loggedIn ? 'master' : 'login', { draft: false })
   const [overview, setOverview] = useState(null)
   const [pending, setPending] = useState([])
-  const [orderKind, setOrderKind] = useState('standard')
-  const [header, setHeader] = useState({ customer_order_no: '', customer_name: '', order_date: '', project_name: '' })
-  const [line, setLine] = useState({ material_code: '', quantity: 1, param_raw: '' })
+  const [orderKind, setOrderKind, clearOrderKind] = usePersistedState('home.orderKind', 'standard', { draft: false })
+  const [header, setHeader, clearHeader, headerRestored] = usePersistedState('home.header', emptyHeader, {
+    isBlank: (value) => Object.values(value || {}).every(blankText),
+  })
+  const [line, setLine, clearLine, lineRestored] = usePersistedState('home.line', emptyLine, {
+    isBlank: (value) => blankText(value?.material_code) && blankText(value?.param_raw) && Number(value?.quantity || 1) === 1,
+  })
+  const homeDraft = headerRestored || lineRestored
   const [materialInfo, setMaterialInfo] = useState(null)
   const [bomInfo, setBomInfo] = useState(null)
   const [file, setFile] = useState(null)
@@ -246,6 +321,9 @@ function HomePage({ onAuthed }) {
       setDetails([])
       setSummary([])
       setMsg('订单已进入待确认')
+      clearHeader(emptyHeader)
+      clearLine(emptyLine)
+      clearOrderKind('standard')
       setStep('confirm')
       await loadOverview()
     } catch (err) { setError(err.message) }
@@ -304,6 +382,17 @@ function HomePage({ onAuthed }) {
 
   const flow = (
     <div className={loggedIn ? '' : 'home-guest'}>
+      {loggedIn && (
+        <DraftNotice
+          show={homeDraft}
+          onDiscard={() => {
+            clearStep(loggedIn ? 'master' : 'login')
+            clearHeader(emptyHeader)
+            clearLine(emptyLine)
+            clearOrderKind('standard')
+          }}
+        />
+      )}
       <div className="card">
         <h2>一站式操作流程</h2>
         <p className="muted">登录后可在本页完成核对主数据、录入普通订单或参数订单、确认计算，并直接查看物料需求。</p>
@@ -337,7 +426,7 @@ function HomePage({ onAuthed }) {
       {loggedIn && step === 'master' && (
         <div className="card">
           <h3>2. 核对主数据</h3>
-          <p>当前账号：{profile.display_name || profile.username}（{profile.role}）</p>
+          <p>当前账号：{profile.display_name || profile.username}（{ROLE_LABEL[profile.role] || profile.role}）</p>
           <div className="stat-row">
             <div className="stat"><strong>{overview?.materials ?? '-'}</strong><span>物料</span></div>
             <div className="stat"><strong>{overview?.boms ?? '-'}</strong><span>BOM</span></div>
@@ -435,7 +524,7 @@ function HomePage({ onAuthed }) {
                         <td>{item.material_code}</td>
                         <td>{item.quantity}</td>
                         <td>{item.param_raw || '-'}</td>
-                        <td>{item.status}</td>
+                        <td>{LINE_STATUS_LABEL[item.status] || item.status}</td>
                         <td>{item.failure_reason || ''}</td>
                       </tr>
                     ))}
@@ -508,7 +597,7 @@ function HomePage({ onAuthed }) {
                     <tr key={item.material_code}>
                       <td>{item.material_code}</td>
                       <td>{item.material_name}</td>
-                      <td>{item.material_type}</td>
+                      <td>{MATERIAL_TYPE_LABEL[item.material_type] || item.material_type}</td>
                       <td>{item.unit}</td>
                       <td>{item.quantity}</td>
                     </tr>
@@ -555,10 +644,14 @@ function MaterialsPage() {
   const [filters, setFilters] = useState(emptyFilters)
   const [selected, setSelected] = useState([])
   const [batch, setBatch] = useState({ status: '', material_type: '', include_in_summary: '' })
-  const [editingId, setEditingId] = useState(null)
   const [importFile, setImportFile] = useState(null)
+  const [moreFilters, setMoreFilters] = useState(false)
+  const [showSourceCols, setShowSourceCols] = useState(false)
   const empty = { code: '', name: '', unit: 'PCS', material_type: 'raw', include_in_summary: false, remark: '', spec: '', status: 'active', is_purchasable: true, source_fields: {} }
-  const [form, setForm] = useState(empty)
+  const [editingId, setEditingId, clearEditingId, editingRestored] = usePersistedState('materials.editingId', null)
+  const [editorOpen, setEditorOpen, clearEditorOpen, editorRestored] = usePersistedState('materials.editorOpen', false)
+  const [form, setForm, clearForm, formRestored] = usePersistedState('materials.form', empty)
+  const materialDraft = editingRestored || editorRestored || formRestored
   async function load(nextPage = page, nextFilters = filters) {
     const data = await api.materials.page(nextFilters, nextPage, pageSize)
     setRows(data.items || [])
@@ -623,12 +716,13 @@ function MaterialsPage() {
       const payload = { ...form, source_fields: source }
       if (editingId) await api.materials.update(editingId, payload)
       else await api.materials.create(payload)
-      setForm(empty); setEditingId(null)
+      clearForm(empty); clearEditingId(null); clearEditorOpen(false)
       setMsg(editingId ? '已更新物料' : '已新增物料')
       await load(page)
     } catch (err) { setError(err.message) }
   }
   function editRow(r) {
+    setEditorOpen(true)
     setEditingId(r.id)
     setForm({
       code: r.code, name: r.name, unit: r.unit, material_type: r.material_type,
@@ -654,167 +748,223 @@ function MaterialsPage() {
       await load(1)
     } catch (err) { setError(err.message); setMsg('') }
   }
+  const primaryHeaders = ['代码', '名称', '规格型号', '基本计量单位', '备注']
+  const extraHeaders = MATERIAL_HEADERS.filter((key) => !primaryHeaders.includes(key))
+  const listHeaders = showSourceCols
+    ? MATERIAL_HEADERS
+    : (editorOpen && canEdit ? ['代码', '名称', '规格型号'] : ['代码', '名称', '规格型号', '基本计量单位'])
+
   return (
-    <div>
-      <div className="card">
-        <h2>物料主数据</h2>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
-          <label>综合搜索<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="物料号/名称/规格" /></label>
-          <label>代码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
-          <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
-          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
-          <label>基本计量单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
-          <label>物料属性
-            <select value={filters.material_attr} onChange={(e) => setFilters({ ...filters, material_attr: e.target.value })}>
-              <option value="">全部</option>
-              <option value="外购">外购</option>
-              <option value="自制">自制</option>
-              <option value="组装件">组装件</option>
-            </select>
-          </label>
-          <label>计算类型
-            <select value={filters.material_type} onChange={(e) => setFilters({ ...filters, material_type: e.target.value })}>
-              <option value="">全部</option>
-              <option value="finished">成品</option>
-              <option value="semi">半成品</option>
-              <option value="raw">原材料</option>
-              <option value="phantom">虚拟件</option>
-            </select>
-          </label>
-          <label>状态
-            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
-              <option value="">全部</option>
-              <option value="active">启用</option>
-              <option value="inactive">停用</option>
-            </select>
-          </label>
-          <label>默认仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
-          <label>来源<input value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })} /></label>
-          <label>参与汇总
-            <select value={filters.include_in_summary} onChange={(e) => setFilters({ ...filters, include_in_summary: e.target.value })}>
-              <option value="">全部</option>
-              <option value="true">是</option>
-              <option value="false">否</option>
-            </select>
-          </label>
-          <button type="submit" className="secondary">查询</button>
-          <button type="button" className="secondary" onClick={() => { setFilters(emptyFilters); setSelected([]); load(1, emptyFilters).catch((err) => setError(err.message)) }}>重置</button>
-        </form>
-        {canEdit && (
-          <div className="row batch-bar">
-            <span className="muted">已选 {selected.length} 条</span>
-            <label>批量状态
-              <select value={batch.status} onChange={(e) => setBatch({ ...batch, status: e.target.value })}>
-                <option value="">不改</option>
+    <div className={`workbench ${editorOpen && canEdit ? 'editing' : ''}`}>
+      <div className="work-main">
+        <div className="page-head">
+          <div>
+            <h2>物料主数据</h2>
+            <p className="muted">列表只显示日常维护列。新增或编辑在右侧完成，切换模块不会丢掉未保存内容。</p>
+          </div>
+          {canEdit && (
+            <div className="page-actions">
+              <button type="button" onClick={() => { clearForm(empty); clearEditingId(null); setEditorOpen(true) }}>新增物料</button>
+            </div>
+          )}
+        </div>
+        <DraftNotice
+          show={materialDraft}
+          onDiscard={() => { clearForm(empty); clearEditingId(null); clearEditorOpen(false) }}
+        />
+        <div className="card">
+          <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+            <label>综合搜索<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="物料号/名称/规格" /></label>
+            <label>代码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
+            <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
+            <label>状态
+              <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+                <option value="">全部</option>
                 <option value="active">启用</option>
                 <option value="inactive">停用</option>
               </select>
             </label>
-            <label>批量类型
-              <select value={batch.material_type} onChange={(e) => setBatch({ ...batch, material_type: e.target.value })}>
-                <option value="">不改</option>
-                <option value="finished">成品</option>
-                <option value="semi">半成品</option>
-                <option value="raw">原材料</option>
-                <option value="phantom">虚拟件</option>
-              </select>
-            </label>
-            <label>批量汇总
-              <select value={batch.include_in_summary} onChange={(e) => setBatch({ ...batch, include_in_summary: e.target.value })}>
-                <option value="">不改</option>
-                <option value="true">是</option>
-                <option value="false">否</option>
-              </select>
-            </label>
-            <button type="button" className="edit" onClick={() => applyBatch(false)}>修改所选</button>
-            <button type="button" className="secondary" onClick={() => applyBatch(true)}>按筛选结果修改</button>
-            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
+            <div className="toolbar-actions">
+              <button type="submit" className="secondary">查询</button>
+              <button type="button" className="secondary" onClick={() => { setFilters(emptyFilters); setSelected([]); load(1, emptyFilters).catch((err) => setError(err.message)) }}>重置</button>
+              <button type="button" className="secondary" onClick={() => setMoreFilters((v) => !v)}>{moreFilters ? '收起条件' : '更多条件'}</button>
+            </div>
+          </form>
+          {moreFilters && (
+            <form className="row more-filters" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+              <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+              <label>基本计量单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
+              <label>物料属性
+                <select value={filters.material_attr} onChange={(e) => setFilters({ ...filters, material_attr: e.target.value })}>
+                  <option value="">全部</option>
+                  <option value="外购">外购</option>
+                  <option value="自制">自制</option>
+                  <option value="组装件">组装件</option>
+                </select>
+              </label>
+              <label>计算类型
+                <select value={filters.material_type} onChange={(e) => setFilters({ ...filters, material_type: e.target.value })}>
+                  <option value="">全部</option>
+                  <option value="finished">成品</option>
+                  <option value="semi">半成品</option>
+                  <option value="raw">原材料</option>
+                  <option value="phantom">虚拟件</option>
+                </select>
+              </label>
+              <label>默认仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
+              <label>来源<input value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })} /></label>
+              <label>参与汇总
+                <select value={filters.include_in_summary} onChange={(e) => setFilters({ ...filters, include_in_summary: e.target.value })}>
+                  <option value="">全部</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </label>
+              <button type="submit" className="secondary">按更多条件查询</button>
+            </form>
+          )}
+          {canEdit && (
+            <div className="row batch-bar">
+              <span className="batch-count">已选 {selected.length} 条</span>
+              <label>批量状态
+                <select value={batch.status} onChange={(e) => setBatch({ ...batch, status: e.target.value })}>
+                  <option value="">不改</option>
+                  <option value="active">启用</option>
+                  <option value="inactive">停用</option>
+                </select>
+              </label>
+              <label>批量类型
+                <select value={batch.material_type} onChange={(e) => setBatch({ ...batch, material_type: e.target.value })}>
+                  <option value="">不改</option>
+                  <option value="finished">成品</option>
+                  <option value="semi">半成品</option>
+                  <option value="raw">原材料</option>
+                  <option value="phantom">虚拟件</option>
+                </select>
+              </label>
+              <label>批量汇总
+                <select value={batch.include_in_summary} onChange={(e) => setBatch({ ...batch, include_in_summary: e.target.value })}>
+                  <option value="">不改</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </label>
+              <button type="button" className="edit" disabled={!selected.length} onClick={() => applyBatch(false)}>修改所选</button>
+              <button type="button" className="secondary" onClick={() => applyBatch(true)}>按筛选结果修改</button>
+              <button type="button" className="secondary" disabled={!selected.length} onClick={() => setSelected([])}>清空选择</button>
+            </div>
+          )}
+          {canEdit && (
+            <details className="import-box">
+              <summary>Excel 整库导入</summary>
+              <p className="muted">会覆盖现有物料/BOM/订单数据。导入后可在 BOM 页把需要的版本改成参数化并维护公式。</p>
+              <form className="row" onSubmit={doImport}>
+                <label>xlsx 文件<input type="file" accept=".xlsx,.xlsm" onChange={(e) => setImportFile(e.target.files?.[0] || null)} /></label>
+                <button type="submit">导入主数据</button>
+              </form>
+            </details>
+          )}
+          {msg && <p className="ok">{msg}</p>}
+          {error && <p className="error">{error}</p>}
+        </div>
+        <div className="card">
+          <div className="table-tools">
+            <span className="muted">本页 {rows.length} 条</span>
+            <button type="button" className="secondary" onClick={() => setShowSourceCols((v) => !v)}>{showSourceCols ? '只看维护列' : '显示金蝶源表列'}</button>
           </div>
-        )}
-        {canEdit && (
-          <>
-            <h3>{editingId ? `编辑 #${editingId}` : '新增/编辑物料'}</h3>
-            <form onSubmit={save}>
-              <div className="row">
-                <label>类型
-                  <select value={form.material_type} onChange={(e) => setForm({ ...form, material_type: e.target.value })}>
-                    <option value="finished">成品</option>
-                    <option value="semi">半成品</option>
-                    <option value="raw">原材料</option>
-                    <option value="phantom">虚拟件</option>
-                  </select>
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  {canEdit && <th className="col-pin"><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
+                  {listHeaders.map((key, index) => <th key={key} className={index === 0 ? (canEdit ? 'col-pin-2' : 'col-pin') : ''}>{key}</th>)}
+                  {!(editorOpen && canEdit && !showSourceCols) && <th>计算类型</th>}
+                  {!(editorOpen && canEdit && !showSourceCols) && <th>状态</th>}
+                  {!(editorOpen && canEdit && !showSourceCols) && <th>汇总</th>}
+                  <th className="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id} className={editingId === r.id ? 'row-active' : ''}>
+                    {canEdit && <td className="col-pin"><input type="checkbox" checked={selected.includes(r.id)} onChange={() => toggleOne(r.id)} /></td>}
+                    {listHeaders.map((key, index) => (
+                      <td key={key} className={`${index === 0 ? (canEdit ? 'col-pin-2' : 'col-pin') : ''} ${key === '名称' || key === '规格型号' ? 'cell-clip' : ''}`}>
+                        {fieldText((r.display_fields || {})[key] ?? (key === '代码' ? r.code : key === '名称' ? r.name : key === '规格型号' ? r.spec : key === '基本计量单位' ? r.unit : ''))}
+                      </td>
+                    ))}
+                    {!(editorOpen && canEdit && !showSourceCols) && <td>{MATERIAL_TYPE_LABEL[r.material_type] || r.material_type}</td>}
+                    {!(editorOpen && canEdit && !showSourceCols) && <td>{r.status === 'inactive' ? '停用' : '启用'}</td>}
+                    {!(editorOpen && canEdit && !showSourceCols) && <td>{r.include_in_summary ? '是' : '否'}</td>}
+                    <td className="nowrap col-actions">
+                      {canEdit && (
+                        <>
+                          <button type="button" className="edit" onClick={() => editRow(r)}>编辑</button>{' '}
+                          <button type="button" className="danger" onClick={() => removeRow(r.id)}>删除</button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && <tr><td colSpan={canEdit ? 8 : 7} className="muted">没有符合条件的物料</td></tr>}
+              </tbody>
+            </table>
+          </div>
+          <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, filters).catch((e) => setError(e.message))} />
+        </div>
+      </div>
+      {canEdit && editorOpen && (
+        <aside className="editor-panel card">
+          <h3>{editingId ? `编辑物料 #${editingId}` : '新增物料'}</h3>
+          <form onSubmit={save}>
+            <div className="row">
+              <label>类型
+                <select value={form.material_type} onChange={(e) => setForm({ ...form, material_type: e.target.value })}>
+                  <option value="finished">成品</option>
+                  <option value="semi">半成品</option>
+                  <option value="raw">原材料</option>
+                  <option value="phantom">虚拟件</option>
+                </select>
+              </label>
+              <label>参与汇总
+                <select value={String(form.include_in_summary)} onChange={(e) => setForm({ ...form, include_in_summary: e.target.value === 'true' })}>
+                  <option value="false">否</option>
+                  <option value="true">是</option>
+                </select>
+              </label>
+            </div>
+            <div className="row source-grid">
+              {primaryHeaders.map((key) => (
+                <label key={key}>{key}
+                  <input
+                    value={fieldText(form.source_fields?.[key] ?? (key === '代码' ? form.code : key === '名称' ? form.name : key === '规格型号' ? form.spec : key === '基本计量单位' ? form.unit : key === '备注' ? form.remark : ''))}
+                    disabled={key === '代码' && !!editingId}
+                    onChange={(e) => setSource(key, e.target.value)}
+                    required={key === '代码' || key === '名称'}
+                  />
                 </label>
-                <label>参与汇总
-                  <select value={String(form.include_in_summary)} onChange={(e) => setForm({ ...form, include_in_summary: e.target.value === 'true' })}>
-                    <option value="false">否</option>
-                    <option value="true">是</option>
-                  </select>
-                </label>
-              </div>
+              ))}
+            </div>
+            <details className="more-fields">
+              <summary>更多源表字段</summary>
               <div className="row source-grid">
-                {MATERIAL_HEADERS.map((key) => (
+                {extraHeaders.map((key) => (
                   <label key={key}>{key}
                     <input
-                      value={fieldText(form.source_fields?.[key] ?? (key === '代码' ? form.code : key === '名称' ? form.name : key === '规格型号' ? form.spec : key === '基本计量单位' ? form.unit : key === '备注' ? form.remark : ''))}
-                      disabled={key === '代码' && !!editingId}
+                      value={fieldText(form.source_fields?.[key] ?? '')}
                       onChange={(e) => setSource(key, e.target.value)}
-                      required={key === '代码' || key === '名称'}
                     />
                   </label>
                 ))}
               </div>
-              <p className="row">
-                <button type="submit" className="edit">{editingId ? '保存修改' : '新增'}</button>
-                {editingId && <button type="button" className="secondary" onClick={() => { setEditingId(null); setForm(empty) }}>取消</button>}
-              </p>
-            </form>
-            <h3>Excel 整库导入（基本物料+BOM单）</h3>
-            <p className="muted">会覆盖现有物料/BOM/订单数据。导入后可在 BOM 页把需要的版本改成参数化并维护公式。</p>
-            <form className="row" onSubmit={doImport}>
-              <label>xlsx 文件<input type="file" accept=".xlsx,.xlsm" onChange={(e) => setImportFile(e.target.files?.[0] || null)} /></label>
-              <button type="submit">导入主数据</button>
-            </form>
-          </>
-        )}
-        {msg && <p className="ok">{msg}</p>}
-        {error && <p className="error">{error}</p>}
-      </div>
-      <div className="card">
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
-                {MATERIAL_HEADERS.map((key) => <th key={key}>{key}</th>)}
-                <th>计算类型</th>
-                <th>状态</th>
-                <th>汇总</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  {canEdit && <td><input type="checkbox" checked={selected.includes(r.id)} onChange={() => toggleOne(r.id)} /></td>}
-                  {MATERIAL_HEADERS.map((key) => <td key={key}>{fieldText((r.display_fields || {})[key])}</td>)}
-                  <td>{r.material_type}</td>
-                  <td>{r.status === 'inactive' ? '停用' : '启用'}</td>
-                  <td>{r.include_in_summary ? 'Y' : ''}</td>
-                  <td className="nowrap">
-                    {canEdit && (
-                      <>
-                        <button type="button" className="edit" onClick={() => editRow(r)}>编辑</button>{' '}
-                        <button type="button" className="danger" onClick={() => removeRow(r.id)}>删除</button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <Pager page={page} pageSize={pageSize} total={total} onPage={(next) => load(next, filters).catch((e) => setError(e.message))} />
-      </div>
+            </details>
+            <p className="row sticky-actions">
+              <button type="submit" className="edit">{editingId ? '保存修改' : '新增'}</button>
+              <button type="button" className="secondary" onClick={() => { clearForm(empty); clearEditingId(null); clearEditorOpen(false) }}>关闭</button>
+            </p>
+          </form>
+        </aside>
+      )}
     </div>
   )
 }
@@ -831,9 +981,12 @@ function ParamsPage() {
   const canEdit = profile.role === 'master_data'
   const [rows, setRows] = useState([])
   const [filters, setFilters] = useState(emptyParamFilters)
-  const [form, setForm] = useState(emptyParamForm)
-  const [editingId, setEditingId] = useState(null)
+  const [form, setForm, clearForm, formRestored] = usePersistedState('params.form', emptyParamForm)
+  const [editingId, setEditingId, clearEditingId, editingRestored] = usePersistedState('params.editingId', null)
+  const [editorOpen, setEditorOpen, clearEditorOpen, editorRestored] = usePersistedState('params.editorOpen', false)
   const [viewing, setViewing] = useState(null)
+  const [moreFilters, setMoreFilters] = useState(false)
+  const paramDraft = formRestored || editingRestored || editorRestored
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -863,6 +1016,7 @@ function ParamsPage() {
   }
 
   function editRow(row) {
+    setEditorOpen(true)
     setEditingId(row.id)
     setViewing(row)
     fillForm(row)
@@ -885,8 +1039,9 @@ function ParamsPage() {
         setMsg(`已新增参数 ${saved.code}`)
         setViewing(saved)
       }
-      setEditingId(null)
-      setForm(emptyParamForm)
+      clearEditingId(null)
+      clearForm(emptyParamForm)
+      clearEditorOpen(false)
       await load()
     } catch (err) { setError(err.message) }
   }
@@ -898,8 +1053,9 @@ function ParamsPage() {
     try {
       await api.params.remove(row.id)
       if (editingId === row.id) {
-        setEditingId(null)
-        setForm(emptyParamForm)
+        clearEditingId(null)
+        clearForm(emptyParamForm)
+        clearEditorOpen(false)
       }
       if (viewing?.id === row.id) setViewing(null)
       setMsg(`已删除参数 ${row.code}`)
@@ -908,43 +1064,110 @@ function ParamsPage() {
   }
 
   return (
-    <div>
-      <div className="card">
-        <h2>全局参数字典</h2>
-        <p className="muted">可按编码、名称、类型和状态查询。主数据账号可新增、查看、修改和删除已创建参数。修改编码时，会同步更新已引用该参数的 BOM 公式和订单参数名。</p>
-        <form className="row" onSubmit={(e) => { e.preventDefault(); load(filters).catch((err) => setError(err.message)) }}>
-          <label>关键字<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="编码 / 名称 / 备注" /></label>
-          <label>编码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
-          <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
-          <label>类型
-            <select value={filters.data_type} onChange={(e) => setFilters({ ...filters, data_type: e.target.value })}>
-              <option value="">全部</option>
-              <option value="number">数值</option>
-              <option value="text">文本</option>
-              <option value="boolean">布尔</option>
-              <option value="enum">枚举</option>
-            </select>
-          </label>
-          <label>状态
-            <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
-              <option value="">全部</option>
-              <option value="active">启用</option>
-              <option value="inactive">停用</option>
-            </select>
-          </label>
-          <label>必填
-            <select value={filters.required} onChange={(e) => setFilters({ ...filters, required: e.target.value })}>
-              <option value="">全部</option>
-              <option value="true">是</option>
-              <option value="false">否</option>
-            </select>
-          </label>
-          <button type="submit" className="secondary">查询</button>
-          <button type="button" className="secondary" onClick={() => { setFilters(emptyParamFilters); load(emptyParamFilters).catch((err) => setError(err.message)) }}>重置</button>
-        </form>
-        {canEdit && (
+    <div className={`workbench ${editorOpen && canEdit ? 'editing' : ''}`}>
+      <div className="work-main">
+        <div className="page-head">
+          <div>
+            <h2>全局参数字典</h2>
+            <p className="muted">修改编码时，会同步更新已引用该参数的 BOM 公式和订单参数名。</p>
+          </div>
+          {canEdit && <button type="button" onClick={() => { clearForm(emptyParamForm); clearEditingId(null); setEditorOpen(true); setViewing(null) }}>新增参数</button>}
+        </div>
+        <DraftNotice show={paramDraft} onDiscard={() => { clearForm(emptyParamForm); clearEditingId(null); clearEditorOpen(false) }} />
+        <div className="card">
+          <form className="row" onSubmit={(e) => { e.preventDefault(); load(filters).catch((err) => setError(err.message)) }}>
+            <label>关键字<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="编码 / 名称 / 备注" /></label>
+            <label>类型
+              <select value={filters.data_type} onChange={(e) => setFilters({ ...filters, data_type: e.target.value })}>
+                <option value="">全部</option>
+                <option value="number">数值</option>
+                <option value="text">文本</option>
+                <option value="boolean">布尔</option>
+                <option value="enum">枚举</option>
+              </select>
+            </label>
+            <label>状态
+              <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
+                <option value="">全部</option>
+                <option value="active">启用</option>
+                <option value="inactive">停用</option>
+              </select>
+            </label>
+            <div className="toolbar-actions">
+              <button type="submit" className="secondary">查询</button>
+              <button type="button" className="secondary" onClick={() => { setFilters(emptyParamFilters); load(emptyParamFilters).catch((err) => setError(err.message)) }}>重置</button>
+              <button type="button" className="secondary" onClick={() => setMoreFilters((v) => !v)}>{moreFilters ? '收起条件' : '更多条件'}</button>
+            </div>
+          </form>
+          {moreFilters && (
+            <form className="row more-filters" onSubmit={(e) => { e.preventDefault(); load(filters).catch((err) => setError(err.message)) }}>
+              <label>编码<input value={filters.code} onChange={(e) => setFilters({ ...filters, code: e.target.value })} /></label>
+              <label>名称<input value={filters.name} onChange={(e) => setFilters({ ...filters, name: e.target.value })} /></label>
+              <label>必填
+                <select value={filters.required} onChange={(e) => setFilters({ ...filters, required: e.target.value })}>
+                  <option value="">全部</option>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </label>
+              <button type="submit" className="secondary">按更多条件查询</button>
+            </form>
+          )}
+          {!canEdit && <p className="muted">当前账号可查询和查看参数，不能新增、修改或删除。</p>}
+          {msg && <p className="ok">{msg}</p>}
+          {error && <p className="error">{error}</p>}
+        </div>
+        {viewing && !editorOpen && (
+          <div className="card">
+            <h3>参数详情</h3>
+            <div className="row">
+              <span>编码：{viewing.code}</span>
+              <span>名称：{viewing.name}</span>
+              <span>类型：{PARAM_TYPE_LABEL[viewing.data_type] || viewing.data_type}</span>
+              <span>单位：{viewing.unit || '-'}</span>
+              <span>必填：{viewing.required ? '是' : '否'}</span>
+              <span>状态：{PARAM_STATUS_LABEL[viewing.status] || viewing.status}</span>
+              <span>枚举值：{viewing.enum_values || '-'}</span>
+              <span>备注：{viewing.remark || '-'}</span>
+            </div>
+          </div>
+        )}
+        <div className="card">
+          <div className="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th className="col-pin">编码</th><th>名称</th><th>类型</th><th>单位</th><th>必填</th><th>状态</th><th>枚举值</th><th>备注</th><th className="col-actions">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.id} className={editingId === r.id ? 'row-active' : ''}>
+                    <td className="col-pin">{r.code}</td>
+                    <td>{r.name}</td>
+                    <td>{PARAM_TYPE_LABEL[r.data_type] || r.data_type}</td>
+                    <td>{r.unit}</td>
+                    <td>{r.required ? '是' : '否'}</td>
+                    <td>{PARAM_STATUS_LABEL[r.status] || r.status}</td>
+                    <td>{r.enum_values}</td>
+                    <td className="cell-clip">{r.remark}</td>
+                    <td className="nowrap col-actions">
+                      <button type="button" className="secondary" onClick={() => viewRow(r)}>查看</button>{' '}
+                      {canEdit && <button type="button" className="edit" onClick={() => editRow(r)}>编辑</button>}{' '}
+                      {canEdit && <button type="button" className="danger" onClick={() => removeRow(r)}>删除</button>}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && <tr><td colSpan={9} className="muted">没有符合条件的参数</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      {canEdit && editorOpen && (
+        <aside className="editor-panel card">
+          <h3>{editingId ? `编辑参数 #${editingId}` : '新增参数'}</h3>
           <form onSubmit={save}>
-            <h3>{editingId ? `编辑参数 #${editingId}` : '新增参数'}</h3>
             <div className="row">
               <label>编码<input value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} required /></label>
               <label>名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required /></label>
@@ -972,62 +1195,13 @@ function ParamsPage() {
               <label>枚举值<input value={form.enum_values} onChange={(e) => setForm({ ...form, enum_values: e.target.value })} placeholder="多个值用逗号分隔" /></label>
               <label>备注<input value={form.remark} onChange={(e) => setForm({ ...form, remark: e.target.value })} /></label>
             </div>
-            <p className="row">
+            <p className="row sticky-actions">
               <button type="submit" className="edit">{editingId ? '保存修改' : '新增'}</button>
-              {editingId && <button type="button" className="secondary" onClick={() => { setEditingId(null); setForm(emptyParamForm) }}>取消</button>}
+              <button type="button" className="secondary" onClick={() => { clearEditingId(null); clearForm(emptyParamForm); clearEditorOpen(false) }}>关闭</button>
             </p>
           </form>
-        )}
-        {!canEdit && <p className="muted">当前账号可查询和查看参数，不能新增、修改或删除。</p>}
-        {msg && <p className="ok">{msg}</p>}
-        {error && <p className="error">{error}</p>}
-      </div>
-      {viewing && (
-        <div className="card">
-          <h3>参数详情</h3>
-          <div className="row">
-            <span>编码：{viewing.code}</span>
-            <span>名称：{viewing.name}</span>
-            <span>类型：{PARAM_TYPE_LABEL[viewing.data_type] || viewing.data_type}</span>
-            <span>单位：{viewing.unit || '-'}</span>
-            <span>必填：{viewing.required ? '是' : '否'}</span>
-            <span>状态：{PARAM_STATUS_LABEL[viewing.status] || viewing.status}</span>
-            <span>枚举值：{viewing.enum_values || '-'}</span>
-            <span>备注：{viewing.remark || '-'}</span>
-          </div>
-        </div>
+        </aside>
       )}
-      <div className="card">
-        <div className="table-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>编码</th><th>名称</th><th>类型</th><th>单位</th><th>必填</th><th>状态</th><th>枚举值</th><th>备注</th><th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.code}</td>
-                  <td>{r.name}</td>
-                  <td>{PARAM_TYPE_LABEL[r.data_type] || r.data_type}</td>
-                  <td>{r.unit}</td>
-                  <td>{r.required ? '是' : '否'}</td>
-                  <td>{PARAM_STATUS_LABEL[r.status] || r.status}</td>
-                  <td>{r.enum_values}</td>
-                  <td>{r.remark}</td>
-                  <td className="nowrap">
-                    <button type="button" className="secondary" onClick={() => viewRow(r)}>查看</button>{' '}
-                    {canEdit && <button type="button" className="edit" onClick={() => editRow(r)}>编辑</button>}{' '}
-                    {canEdit && <button type="button" className="danger" onClick={() => removeRow(r)}>删除</button>}
-                  </td>
-                </tr>
-              ))}
-              {rows.length === 0 && <tr><td colSpan={9} className="muted">没有符合条件的参数</td></tr>}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   )
 }
@@ -1036,6 +1210,7 @@ function emptyBomLine(lineNo = 10) {
   return { line_no: lineNo, child_material_id: '', child_code: '', qty_type: 'fixed', qty_fixed: 1, qty_formula: '', enable_formula: '', remark: '' }
 }
 
+const COMMON_FORMULAS = new Set(['IF', 'AND', 'OR', 'ROUND', 'MAX', 'MIN', 'IFS', 'IFERROR'])
 const FORMULA_HINTS = [
   ['IF', 'IF(条件, 成立值, 否则值)', 'IF(材质="不锈钢", 2, 1)'],
   ['AND', 'AND(条件1, 条件2)', 'AND(长度>0, 宽度>0)'],
@@ -1158,16 +1333,19 @@ function BomsPage() {
   const [msg, setMsg] = useState('')
   const [q] = useState('')
   const [childQ, setChildQ] = useState('')
-  const [editingId, setEditingId] = useState(null)
+  const emptyHeader = { parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'active', is_default: true, remark: '' }
+  const [editingId, setEditingId, clearEditingId, editingRestored] = usePersistedState('boms.editingId', null)
+  const [editorOpen, setEditorOpen, clearEditorOpen, editorRestored] = usePersistedState('boms.editorOpen', false)
   const [opened, setOpened] = useState(null)
   const [focusFormula, setFocusFormula] = useState({ idx: 0, field: 'qty_formula' })
-  const [header, setHeader] = useState({
-    parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'active', is_default: true, remark: '',
-  })
-  const [lines, setLines] = useState([emptyBomLine(10)])
-  const [trialFormula, setTrialFormula] = useState('长度*宽度')
-  const [trialParams, setTrialParams] = useState('长度:2 | 宽度:3')
+  const [header, setHeader, clearHeader, headerRestored] = usePersistedState('boms.header', emptyHeader)
+  const [lines, setLines, clearLines, linesRestored] = usePersistedState('boms.lines', () => [emptyBomLine(10)])
+  const [trialFormula, setTrialFormula] = usePersistedState('boms.trialFormula', '长度*宽度', { draft: false })
+  const [trialParams, setTrialParams] = usePersistedState('boms.trialParams', '长度:2 | 宽度:3', { draft: false })
   const [trialResult, setTrialResult] = useState('')
+  const [moreFilters, setMoreFilters] = useState(false)
+  const [showSourceCols, setShowSourceCols] = useState(false)
+  const bomDraft = editingRestored || editorRestored || headerRestored || linesRestored
 
   async function load(nextPage = page, nextFilters = filters) {
     const data = await api.boms.page(nextFilters, nextPage, pageSize)
@@ -1222,6 +1400,7 @@ function BomsPage() {
     setError(''); setMsg('')
     const b = await api.boms.get(id)
     setOpened(b)
+    setEditorOpen(true)
     setEditingId(b.id)
     setHeader({
       parent_material_id: String(b.parent_material_id),
@@ -1251,10 +1430,18 @@ function BomsPage() {
   }
 
   function newBom() {
-    setEditingId(null)
+    clearEditingId(null)
     setOpened(null)
-    setHeader({ parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'draft', is_default: true, remark: '' })
-    setLines([emptyBomLine(10)])
+    setEditorOpen(true)
+    clearHeader({ parent_material_id: '', parent_code: '', is_parametric: false, version: 'V1', status: 'draft', is_default: true, remark: '' })
+    clearLines([emptyBomLine(10)])
+  }
+
+  function closeBomEditor() {
+    clearEditingId(null)
+    clearEditorOpen(false)
+    clearHeader(emptyHeader)
+    clearLines([emptyBomLine(10)])
   }
 
   async function resolveParent() {
@@ -1355,16 +1542,157 @@ function BomsPage() {
   }
 
   return (
-    <div>
+    <div className="bom-page">
+      <div className="page-head">
+        <div>
+          <h2>BOM 维护</h2>
+          <p className="muted">先在列表中查找。新建或打开后，编辑区出现在列表上方；切换模块不会丢掉未保存内容。</p>
+        </div>
+        {canEdit && <button type="button" onClick={newBom}>新建 BOM</button>}
+      </div>
+      <DraftNotice show={bomDraft} onDiscard={closeBomEditor} />
+      {canEdit && editorOpen && (
+        <div className="card bom-editor">
+          <div className="page-head">
+            <h3>{editingId ? `编辑 BOM #${editingId}` : '新建 BOM'}</h3>
+            <button type="button" className="secondary" onClick={closeBomEditor}>关闭</button>
+          </div>
+          <form onSubmit={save}>
+            <div className="row">
+              <label>母件物料号<input value={header.parent_code} onChange={(e) => setHeader({ ...header, parent_code: e.target.value })} required /></label>
+              <label>版本<input value={header.version} onChange={(e) => setHeader({ ...header, version: e.target.value })} required /></label>
+              <label>类型
+                <select value={String(header.is_parametric)} onChange={(e) => setHeader({ ...header, is_parametric: e.target.value === 'true' })}>
+                  <option value="false">标准</option>
+                  <option value="true">参数化</option>
+                </select>
+              </label>
+              <label>状态
+                <select value={header.status} onChange={(e) => setHeader({ ...header, status: e.target.value })}>
+                  <option value="draft">草稿</option>
+                  <option value="active">生效</option>
+                  <option value="changing">变更</option>
+                  <option value="inactive">停用</option>
+                  <option value="obsolete">作废</option>
+                </select>
+              </label>
+              <label>默认
+                <select value={String(header.is_default)} onChange={(e) => setHeader({ ...header, is_default: e.target.value === 'true' })}>
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </label>
+              <label>备注<input value={header.remark} onChange={(e) => setHeader({ ...header, remark: e.target.value })} /></label>
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <label>子件搜索<input value={childQ} onChange={(e) => setChildQ(e.target.value)} placeholder="物料号" /></label>
+              <div className="toolbar-actions">
+                <button type="button" className="secondary" onClick={() => searchChildren().catch((e) => setError(e.message))}>刷新子件候选</button>
+                <button type="button" className="secondary" onClick={() => setLines((prev) => [...prev, emptyBomLine((prev.length + 1) * 10)])}>加行</button>
+              </div>
+            </div>
+            {header.is_parametric && (
+              <div className="formula-help">
+                <strong>公式提示</strong>
+                <p className="muted">先点要用公式的格子，再点函数或参数插入。函数可以嵌套，例如 IF(AND(长度&gt;0, 宽度&gt;0), ROUND(长度*宽度*密度, 2), 0)。参数名可直接写在公式里，例如 长度*宽度*密度。</p>
+                <div className="chip-row">
+                  {FORMULA_HINTS.filter(([name]) => COMMON_FORMULAS.has(name)).map(([name, syntax, example]) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className="chip"
+                      title={`${syntax}，例如 ${example}`}
+                      onClick={() => insertFormula(`${name}()`)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+                <details>
+                  <summary>更多函数</summary>
+                  <div className="chip-row">
+                    {FORMULA_HINTS.filter(([name]) => !COMMON_FORMULAS.has(name)).map(([name, syntax, example]) => (
+                      <button
+                        key={name}
+                        type="button"
+                        className="chip"
+                        title={`${syntax}，例如 ${example}`}
+                        onClick={() => insertFormula(`${name}()`)}
+                      >
+                        {name}
+                      </button>
+                    ))}
+                  </div>
+                </details>
+                <details>
+                  <summary>查看函数说明</summary>
+                  <p className="muted">
+                    {FORMULA_HINTS.map(([name, syntax]) => `${name}：${syntax}`).join('；')}
+                  </p>
+                </details>
+                <strong>参数选择</strong>
+                <div className="chip-row">
+                  {params.length === 0 && <span className="muted">暂无参数，请先在参数字典维护。</span>}
+                  {params.map((p) => (
+                    <button key={p.id} type="button" className="chip param" title={`${p.name} / ${p.data_type}${p.unit ? ` / ${p.unit}` : ''}`} onClick={() => insertFormula(p.code)}>
+                      {p.code}{p.name && p.name !== p.code ? ` · ${p.name}` : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="bom-lines">
+              {lines.map((line, idx) => (
+                <div className="bom-line" key={idx}>
+                  <div className="row">
+                    <label>行号<input value={line.line_no} onChange={(e) => updateLine(idx, { line_no: e.target.value })} /></label>
+                    <label>子件物料号<input value={line.child_code} onChange={(e) => updateLine(idx, { child_code: e.target.value, child_material_id: '' })} /></label>
+                    <label>候选
+                      <select value={line.child_material_id} onChange={(e) => {
+                        const m = materials.find((x) => String(x.id) === e.target.value)
+                        updateLine(idx, { child_material_id: e.target.value, child_code: m?.code || line.child_code })
+                      }}>
+                        <option value="">候选</option>
+                        {materials.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}
+                      </select>
+                    </label>
+                    {header.is_parametric && (
+                      <label>用量类型
+                        <select value={line.qty_type} onChange={(e) => updateLine(idx, { qty_type: e.target.value })}>
+                          <option value="fixed">固定</option>
+                          <option value="formula">公式</option>
+                        </select>
+                      </label>
+                    )}
+                    <label>固定用量<input type="number" step="any" value={line.qty_fixed} onChange={(e) => updateLine(idx, { qty_fixed: e.target.value })} /></label>
+                    <button type="button" className="danger" onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}>删除</button>
+                  </div>
+                  {header.is_parametric && (
+                    <div className="row">
+                      <label>用量公式<input value={line.qty_formula} onFocus={() => setFocusFormula({ idx, field: 'qty_formula' })} onChange={(e) => updateLine(idx, { qty_formula: e.target.value, qty_type: 'formula' })} placeholder="如 长度*宽度" /></label>
+                      <label>启用条件<input value={line.enable_formula} onFocus={() => setFocusFormula({ idx, field: 'enable_formula' })} onChange={(e) => updateLine(idx, { enable_formula: e.target.value })} placeholder="如 材质=&quot;不锈钢&quot;" /></label>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            <p className="row sticky-actions"><button type="submit" className="edit">保存 BOM</button></p>
+          </form>
+          <details>
+            <summary>公式试算</summary>
+            <form className="row" onSubmit={runTrial}>
+              <label>公式<input value={trialFormula} onChange={(e) => setTrialFormula(e.target.value)} /></label>
+              <label>参数<input style={{ minWidth: 260 }} value={trialParams} onChange={(e) => setTrialParams(e.target.value)} /></label>
+              <button type="submit" className="secondary">试算</button>
+            </form>
+            {trialResult && <p className="muted">{trialResult}</p>}
+          </details>
+        </div>
+      )}
       <div className="card">
-        <h2>BOM 维护（标准 / 参数化）</h2>
         <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
           <label>综合搜索<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="如 HL34073B" /></label>
           <label>组件父阶<input value={filters.parent_code} onChange={(e) => setFilters({ ...filters, parent_code: e.target.value })} /></label>
-          <label>物料名称<input value={filters.parent_name} onChange={(e) => setFilters({ ...filters, parent_name: e.target.value })} /></label>
-          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
-          <label>BOM单号<input value={filters.version} onChange={(e) => setFilters({ ...filters, version: e.target.value })} /></label>
-          <label>组别代码<input value={filters.group_code} onChange={(e) => setFilters({ ...filters, group_code: e.target.value })} /></label>
           <label>状态
             <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
               <option value="">全部</option>
@@ -1377,50 +1705,61 @@ function BomsPage() {
               <option value="inactive,obsolete">停用或作废</option>
             </select>
           </label>
-          <label>类型
-            <select value={filters.is_parametric} onChange={(e) => setFilters({ ...filters, is_parametric: e.target.value })}>
-              <option value="">全部</option>
-              <option value="false">标准</option>
-              <option value="true">参数化</option>
-            </select>
-          </label>
-          <label>默认
-            <select value={filters.is_default} onChange={(e) => setFilters({ ...filters, is_default: e.target.value })}>
-              <option value="">全部</option>
-              <option value="true">是</option>
-              <option value="false">否</option>
-            </select>
-          </label>
-          <label>使用状态
-            <select value={filters.use_status} onChange={(e) => setFilters({ ...filters, use_status: e.target.value })}>
-              <option value="">全部</option>
-              <option value="使用">使用</option>
-              <option value="未使用">未使用</option>
-            </select>
-          </label>
-          <label>审核状态
-            <select value={filters.audit_status} onChange={(e) => setFilters({ ...filters, audit_status: e.target.value })}>
-              <option value="">全部</option>
-              <option value="已审核">已审核</option>
-              <option value="未审核">未审核</option>
-            </select>
-          </label>
-          <label>物料类型
-            <select value={filters.parent_type} onChange={(e) => setFilters({ ...filters, parent_type: e.target.value })}>
-              <option value="">全部</option>
-              <option value="自制">自制</option>
-              <option value="组装件">组装件</option>
-              <option value="外购">外购</option>
-            </select>
-          </label>
-          <label>发料仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
-          <button type="submit" className="secondary">查询</button>
-          <button type="button" className="secondary" onClick={() => { setFilters(emptyBomFilters); setSelected([]); load(1, emptyBomFilters).catch((err) => setError(err.message)) }}>重置</button>
-          {canEdit && <button type="button" onClick={newBom}>新建 BOM</button>}
+          <div className="toolbar-actions">
+            <button type="submit" className="secondary">查询</button>
+            <button type="button" className="secondary" onClick={() => { setFilters(emptyBomFilters); setSelected([]); load(1, emptyBomFilters).catch((err) => setError(err.message)) }}>重置</button>
+            <button type="button" className="secondary" onClick={() => setMoreFilters((v) => !v)}>{moreFilters ? '收起条件' : '更多条件'}</button>
+          </div>
         </form>
+        {moreFilters && (
+          <form className="row more-filters" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+            <label>物料名称<input value={filters.parent_name} onChange={(e) => setFilters({ ...filters, parent_name: e.target.value })} /></label>
+            <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+            <label>BOM单号<input value={filters.version} onChange={(e) => setFilters({ ...filters, version: e.target.value })} /></label>
+            <label>组别代码<input value={filters.group_code} onChange={(e) => setFilters({ ...filters, group_code: e.target.value })} /></label>
+            <label>类型
+              <select value={filters.is_parametric} onChange={(e) => setFilters({ ...filters, is_parametric: e.target.value })}>
+                <option value="">全部</option>
+                <option value="false">标准</option>
+                <option value="true">参数化</option>
+              </select>
+            </label>
+            <label>默认
+              <select value={filters.is_default} onChange={(e) => setFilters({ ...filters, is_default: e.target.value })}>
+                <option value="">全部</option>
+                <option value="true">是</option>
+                <option value="false">否</option>
+              </select>
+            </label>
+            <label>使用状态
+              <select value={filters.use_status} onChange={(e) => setFilters({ ...filters, use_status: e.target.value })}>
+                <option value="">全部</option>
+                <option value="使用">使用</option>
+                <option value="未使用">未使用</option>
+              </select>
+            </label>
+            <label>审核状态
+              <select value={filters.audit_status} onChange={(e) => setFilters({ ...filters, audit_status: e.target.value })}>
+                <option value="">全部</option>
+                <option value="已审核">已审核</option>
+                <option value="未审核">未审核</option>
+              </select>
+            </label>
+            <label>物料类型
+              <select value={filters.parent_type} onChange={(e) => setFilters({ ...filters, parent_type: e.target.value })}>
+                <option value="">全部</option>
+                <option value="自制">自制</option>
+                <option value="组装件">组装件</option>
+                <option value="外购">外购</option>
+              </select>
+            </label>
+            <label>发料仓库<input value={filters.warehouse} onChange={(e) => setFilters({ ...filters, warehouse: e.target.value })} /></label>
+            <button type="submit" className="secondary">按更多条件查询</button>
+          </form>
+        )}
         {canEdit && (
           <div className="row batch-bar">
-            <span className="muted">已选 {selected.length} 条</span>
+            <span className="batch-count">已选 {selected.length} 条</span>
             <label>批量状态
               <select value={batchStatus} onChange={(e) => setBatchStatus(e.target.value)}>
                 <option value="draft">草稿</option>
@@ -1430,43 +1769,53 @@ function BomsPage() {
                 <option value="obsolete">作废</option>
               </select>
             </label>
-            <button type="button" className="edit" onClick={() => applyBatchStatus(false)}>修改所选状态</button>
+            <button type="button" className="edit" disabled={!selected.length} onClick={() => applyBatchStatus(false)}>修改所选状态</button>
             <button type="button" className="secondary" onClick={() => applyBatchStatus(true)}>按筛选结果改状态</button>
-            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
+            <button type="button" className="secondary" disabled={!selected.length} onClick={() => setSelected([])}>清空选择</button>
           </div>
         )}
-        <p className="muted">标准 BOM 只能填固定用量；参数化 BOM 可维护用量公式与启用条件。</p>
         {error && <p className="error">{error}</p>}
         {msg && <p className="ok">{msg}</p>}
       </div>
 
       <div className="card">
+        <div className="table-tools">
+          <span className="muted">本页 {rows.length} 条</span>
+          <button type="button" className="secondary" onClick={() => setShowSourceCols((v) => !v)}>{showSourceCols ? '只看维护列' : '显示金蝶源表列'}</button>
+        </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
-                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
-                {BOM_HEADERS.map((key) => <th key={key}>{key}</th>)}
+                {canEdit && <th className="col-pin"><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
+                {(showSourceCols ? BOM_HEADERS : ['组件父阶', '物料名称', '规格型号', 'BOM单号']).map((key, index) => (
+                  <th key={key} className={index === 0 ? (canEdit ? 'col-pin-2' : 'col-pin') : ''}>{key}</th>
+                ))}
                 <th>类型</th>
                 <th>状态</th>
                 <th>默认</th>
-                <th></th>
+                <th className="col-actions">操作</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((b) => (
-                <tr key={b.id}>
-                  {canEdit && <td><input type="checkbox" checked={selected.includes(b.id)} onChange={() => toggleOne(b.id)} /></td>}
-                  {BOM_HEADERS.map((key) => <td key={key}>{fieldText((b.display_fields || {})[key])}</td>)}
+                <tr key={b.id} className={editingId === b.id ? 'row-active' : ''}>
+                  {canEdit && <td className="col-pin"><input type="checkbox" checked={selected.includes(b.id)} onChange={() => toggleOne(b.id)} /></td>}
+                  {(showSourceCols ? BOM_HEADERS : ['组件父阶', '物料名称', '规格型号', 'BOM单号']).map((key, index) => (
+                    <td key={key} className={`${index === 0 ? (canEdit ? 'col-pin-2' : 'col-pin') : ''} ${key === '物料名称' || key === '规格型号' ? 'cell-clip' : ''}`}>
+                      {fieldText((b.display_fields || {})[key] ?? (key === '组件父阶' ? b.parent_material_code : key === 'BOM单号' ? b.version : ''))}
+                    </td>
+                  ))}
                   <td>{b.is_parametric ? '参数化' : '标准'}</td>
                   <td><span className={`badge status-${b.status}`}>{b.status_label || STATUS_LABEL[b.status] || b.status}</span></td>
-                  <td>{b.is_default ? 'Y' : ''}</td>
-                  <td className="nowrap">
+                  <td>{b.is_default ? '是' : '否'}</td>
+                  <td className="nowrap col-actions">
                     <button type="button" className="edit" onClick={() => openBom(b.id).catch((e) => setError(e.message))}>打开</button>{' '}
                     {canEdit && <button type="button" className="danger" onClick={() => removeBom(b.id)}>删除</button>}
                   </td>
                 </tr>
               ))}
+              {rows.length === 0 && <tr><td colSpan={canEdit ? 9 : 8} className="muted">没有符合条件的 BOM</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1498,119 +1847,6 @@ function BomsPage() {
         </div>
       )}
 
-      {canEdit && (
-        <div className="card">
-          <h3>{editingId ? `编辑 BOM #${editingId}` : '新建 BOM'}</h3>
-          <form onSubmit={save}>
-            <div className="row">
-              <label>母件物料号<input value={header.parent_code} onChange={(e) => setHeader({ ...header, parent_code: e.target.value })} required /></label>
-              <label>版本<input value={header.version} onChange={(e) => setHeader({ ...header, version: e.target.value })} required /></label>
-              <label>类型
-                <select value={String(header.is_parametric)} onChange={(e) => setHeader({ ...header, is_parametric: e.target.value === 'true' })}>
-                  <option value="false">标准</option>
-                  <option value="true">参数化</option>
-                </select>
-              </label>
-              <label>状态
-                <select value={header.status} onChange={(e) => setHeader({ ...header, status: e.target.value })}>
-                  <option value="draft">草稿</option>
-                  <option value="active">生效</option>
-                  <option value="changing">变更</option>
-                  <option value="inactive">停用</option>
-                  <option value="obsolete">作废</option>
-                </select>
-              </label>
-              <label>默认
-                <select value={String(header.is_default)} onChange={(e) => setHeader({ ...header, is_default: e.target.value === 'true' })}>
-                  <option value="true">是</option>
-                  <option value="false">否</option>
-                </select>
-              </label>
-              <label>备注<input value={header.remark} onChange={(e) => setHeader({ ...header, remark: e.target.value })} /></label>
-            </div>
-            <div className="row" style={{ marginTop: 8 }}>
-              <label>子件搜索<input value={childQ} onChange={(e) => setChildQ(e.target.value)} /></label>
-              <button type="button" className="secondary" onClick={() => searchChildren().catch((e) => setError(e.message))}>刷新子件候选</button>
-              <button type="button" className="secondary" onClick={() => setLines((prev) => [...prev, emptyBomLine((prev.length + 1) * 10)])}>加行</button>
-            </div>
-            {header.is_parametric && (
-              <div className="formula-help">
-                <strong>公式提示</strong>
-                <p className="muted">先点要用公式的格子，再点函数或参数插入。函数可以嵌套，例如 IF(AND(长度&gt;0, 宽度&gt;0), ROUND(长度*宽度*密度, 2), 0)。参数名可直接写在公式里，例如 长度*宽度*密度。</p>
-                <div className="chip-row">
-                  {FORMULA_HINTS.map(([name, syntax, example]) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className="chip"
-                      title={`${syntax}，例如 ${example}`}
-                      onClick={() => insertFormula(`${name}()`)}
-                    >
-                      {name}
-                    </button>
-                  ))}
-                </div>
-                <p className="muted">
-                  {FORMULA_HINTS.map(([name, syntax]) => `${name}：${syntax}`).join('；')}
-                </p>
-                <strong>参数选择</strong>
-                <div className="chip-row">
-                  {params.length === 0 && <span className="muted">暂无参数，请先在参数字典维护。</span>}
-                  {params.map((p) => (
-                    <button key={p.id} type="button" className="chip param" title={`${p.name} / ${p.data_type}${p.unit ? ` / ${p.unit}` : ''}`} onClick={() => insertFormula(p.code)}>
-                      {p.code}{p.name && p.name !== p.code ? ` · ${p.name}` : ''}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="table-scroll compact">
-            <table>
-              <thead>
-                <tr>
-                  <th>行号</th><th>子件物料号</th><th>候选</th><th>用量类型</th><th>固定用量</th><th>用量公式</th><th>启用条件</th><th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {lines.map((line, idx) => (
-                  <tr key={idx}>
-                    <td><input style={{ minWidth: 60 }} value={line.line_no} onChange={(e) => updateLine(idx, { line_no: e.target.value })} /></td>
-                    <td><input value={line.child_code} onChange={(e) => updateLine(idx, { child_code: e.target.value, child_material_id: '' })} /></td>
-                    <td>
-                      <select value={line.child_material_id} onChange={(e) => {
-                        const m = materials.find((x) => String(x.id) === e.target.value)
-                        updateLine(idx, { child_material_id: e.target.value, child_code: m?.code || line.child_code })
-                      }}>
-                        <option value="">候选</option>
-                        {materials.map((m) => <option key={m.id} value={m.id}>{m.code}</option>)}
-                      </select>
-                    </td>
-                    <td>
-                      <select value={line.qty_type} disabled={!header.is_parametric} onChange={(e) => updateLine(idx, { qty_type: e.target.value })}>
-                        <option value="fixed">固定</option>
-                        <option value="formula">公式</option>
-                      </select>
-                    </td>
-                    <td><input style={{ minWidth: 80 }} type="number" step="any" value={line.qty_fixed} onChange={(e) => updateLine(idx, { qty_fixed: e.target.value })} /></td>
-                    <td><input style={{ minWidth: 160 }} disabled={!header.is_parametric} value={line.qty_formula} onFocus={() => setFocusFormula({ idx, field: 'qty_formula' })} onChange={(e) => updateLine(idx, { qty_formula: e.target.value, qty_type: 'formula' })} placeholder="如 长度*宽度" /></td>
-                    <td><input style={{ minWidth: 160 }} disabled={!header.is_parametric} value={line.enable_formula} onFocus={() => setFocusFormula({ idx, field: 'enable_formula' })} onChange={(e) => updateLine(idx, { enable_formula: e.target.value })} placeholder="如 材质=&quot;不锈钢&quot;" /></td>
-                    <td><button type="button" className="danger" onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}>删</button></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            </div>
-            <p style={{ marginTop: 12 }}><button type="submit" className="edit">保存 BOM</button></p>
-          </form>
-          <h3>公式试算</h3>
-          <form className="row" onSubmit={runTrial}>
-            <label>公式<input value={trialFormula} onChange={(e) => setTrialFormula(e.target.value)} /></label>
-            <label>参数<input style={{ minWidth: 260 }} value={trialParams} onChange={(e) => setTrialParams(e.target.value)} /></label>
-            <button type="submit" className="secondary">试算</button>
-          </form>
-          {trialResult && <p className="muted">{trialResult}</p>}
-        </div>
-      )}
     </div>
   )
 }
@@ -1635,6 +1871,12 @@ function CustomersPage() {
   }
   return (
     <div>
+      <div className="page-head">
+        <div>
+          <h2>客户与导入模板</h2>
+          <p className="muted">客户用于归类订单导入模板。日常建单和查询在「订单」页完成。</p>
+        </div>
+      </div>
       <div className="card">
         <h2>客户</h2>
         <form className="row" onSubmit={createCustomer}>
@@ -1687,9 +1929,22 @@ function OrdersPage() {
   const [mode, setMode] = useState('standard')
   const [templateId, setTemplateId] = useState('')
   const [templates, setTemplates] = useState([])
-  const [newField, setNewField] = useState('')
-  const [header, setHeader] = useState({})
-  const [lines, setLines] = useState([])
+  const [newField, setNewField, clearNewField, fieldRestored] = usePersistedState('orders.newField', '', {
+    isBlank: blankText,
+  })
+  const [header, setHeader, clearHeader, headerRestored] = usePersistedState('orders.header', {}, {
+    isBlank: (value) => Object.values(value || {}).every(blankText),
+  })
+  const [lines, setLines, clearLines, linesRestored] = usePersistedState('orders.lines', [], {
+    isBlank: (value) => !(value || []).some((line) => (
+      !blankText(line.material_code) || !blankText(line.param_raw) || Number(line.quantity || 1) !== 1
+      || Object.entries(line.extra || {}).some(([key, item]) => key !== '数量' && !blankText(item))
+    )),
+  })
+  const [tab, setTab] = usePersistedState('orders.tab', 'list', { draft: false })
+  const [moreFilters, setMoreFilters] = useState(false)
+  const [showAllCols, setShowAllCols] = useState(false)
+  const orderDraft = fieldRestored || headerRestored || linesRestored
 
   const formFields = fields.filter((f) => f.enabled && f.show_in_form)
 
@@ -1771,7 +2026,9 @@ function OrdersPage() {
         lines: payloadLines,
       })
       setMsg('已创建待确认订单')
-      setLines([emptyOrderLine(formFields)])
+      clearLines([emptyOrderLine(formFields)])
+      clearHeader({})
+      setTab('list')
       await load(1, filters)
     } catch (err) { setError(err.message) }
   }
@@ -1817,6 +2074,25 @@ function OrdersPage() {
 
   return (
     <div>
+      <div className="page-head">
+        <div>
+          <h2>订单</h2>
+          <p className="muted">列表用于查询和处理。建单、导入和字段设置分开。未保存的建单内容切换模块后仍会保留。</p>
+        </div>
+        {canEdit && (
+          <div className="page-actions">
+            <button type="button" onClick={() => setTab('create')}>手工建单</button>
+            <button type="button" className="secondary" onClick={() => setTab('import')}>Excel 导入</button>
+          </div>
+        )}
+      </div>
+      <DraftNotice show={orderDraft} onDiscard={() => { clearHeader({}); clearLines([]); clearNewField(''); setTab('list') }} />
+      <div className="seg">
+        {[['list', '订单列表'], ...(canEdit ? [['create', '手工建单'], ['import', 'Excel 导入']] : []), ['fields', '字段设置']].map(([key, label]) => (
+          <button key={key} type="button" className={tab === key ? 'active-tab' : ''} onClick={() => setTab(key)}>{label}</button>
+        ))}
+      </div>
+      <div hidden={tab !== 'fields'}>
       <div className="card">
         <h2>订单字段</h2>
         <p className="muted">上传和创建订单时使用这些字段。可以增加或删除，参数列和本公司料号必须保留。</p>
@@ -1842,7 +2118,9 @@ function OrdersPage() {
           </div>
         )}
       </div>
+      </div>
       {canEdit && (
+        <div hidden={tab !== 'create'}>
         <div className="card">
           <h2>手工建单</h2>
           <form onSubmit={createManual}>
@@ -1853,28 +2131,45 @@ function OrdersPage() {
                 </label>
               ))}
             </div>
-            {lines.map((line, index) => (
-              <div className="row order-line-form" key={index}>
-                {formFields.filter((f) => !['customer_order_no', 'order_date', 'customer_name', 'project_name'].includes(f.field_key)).map((f) => (
-                  <label key={f.id}>{f.label}{f.locked ? ' *' : ''}
-                    <input
-                      value={f.field_key === 'material_code' ? line.material_code : f.field_key === 'param_raw' ? line.param_raw : f.field_key === 'quantity' ? line.quantity : (line.extra[f.label] || '')}
-                      onChange={(e) => setLineValue(index, f, e.target.value)}
-                      placeholder={f.field_key === 'param_raw' ? '长度：10 | 宽度：2' : ''}
-                    />
-                  </label>
-                ))}
-                {lines.length > 1 && <button type="button" className="danger" onClick={() => setLines(lines.filter((_, i) => i !== index))}>删除行</button>}
-              </div>
-            ))}
+            {lines.map((line, index) => {
+              const lineFields = formFields.filter((f) => !ORDER_HEADER_KEYS.includes(f.field_key))
+              const primaryFields = lineFields.filter((f) => ORDER_LINE_PRIMARY.includes(f.field_key) || f.locked || String(f.field_key).startsWith('custom_'))
+              const extraFields = lineFields.filter((f) => !primaryFields.includes(f))
+              const renderField = (f) => (
+                <label key={f.id}>{f.label}{f.locked ? ' *' : ''}
+                  <input
+                    value={f.field_key === 'material_code' ? line.material_code : f.field_key === 'param_raw' ? line.param_raw : f.field_key === 'quantity' ? line.quantity : (line.extra[f.label] || '')}
+                    onChange={(e) => setLineValue(index, f, e.target.value)}
+                    placeholder={f.field_key === 'param_raw' ? '长度：10 | 宽度：2' : ''}
+                  />
+                </label>
+              )
+              return (
+                <div className="order-line-card" key={index}>
+                  <h4>订单行 {index + 1}</h4>
+                  <div className="row order-line-form">
+                    {primaryFields.map(renderField)}
+                    {lines.length > 1 && <button type="button" className="danger" onClick={() => setLines(lines.filter((_, i) => i !== index))}>删除行</button>}
+                  </div>
+                  {extraFields.length > 0 && (
+                    <details className="more-fields">
+                      <summary>更多字段（{extraFields.length}）</summary>
+                      <div className="row">{extraFields.map(renderField)}</div>
+                    </details>
+                  )}
+                </div>
+              )
+            })}
             <div className="row">
               <button type="button" className="secondary" onClick={() => setLines([...lines, emptyOrderLine(formFields)])}>增加行</button>
               <button type="submit">创建待确认订单</button>
             </div>
           </form>
         </div>
+        </div>
       )}
       {canEdit && (
+        <div hidden={tab !== 'import'}>
         <div className="card">
           <h2>Excel 导入</h2>
           <form className="row" onSubmit={doImport}>
@@ -1895,33 +2190,16 @@ function OrdersPage() {
           </form>
           <p className="muted">可导入客户订单明细。文件必须包含本公司料号列；参数列可以后补，字段配置中必须保留参数列和本公司料号。</p>
         </div>
+        </div>
       )}
       {error && <p className="error">{error}</p>}
       {msg && <p className="ok">{msg}</p>}
-      <div className="card">
+      <div className="card" hidden={tab !== 'list'}>
         <h2>订单列表</h2>
         <form className="row" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
           <label>综合查询<input value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} placeholder="订单号/客户/物料/项目" /></label>
-          <label>系统单号<input value={filters.order_no} onChange={(e) => setFilters({ ...filters, order_no: e.target.value })} /></label>
-          <label>订单号<input value={filters.customer_order_no} onChange={(e) => setFilters({ ...filters, customer_order_no: e.target.value })} /></label>
           <label>客户名称<input value={filters.customer_name} onChange={(e) => setFilters({ ...filters, customer_name: e.target.value })} /></label>
-          <label>项目名称<input value={filters.project_name} onChange={(e) => setFilters({ ...filters, project_name: e.target.value })} /></label>
-          <label>日期<input value={filters.order_date} onChange={(e) => setFilters({ ...filters, order_date: e.target.value })} /></label>
           <label>HL物料号<input value={filters.material_code} onChange={(e) => setFilters({ ...filters, material_code: e.target.value })} /></label>
-          <label>客户物料号<input value={filters.customer_material_code} onChange={(e) => setFilters({ ...filters, customer_material_code: e.target.value })} /></label>
-          <label>产品名称<input value={filters.product_name} onChange={(e) => setFilters({ ...filters, product_name: e.target.value })} /></label>
-          <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
-          <label>单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
-          <label>参数<input value={filters.param_raw} onChange={(e) => setFilters({ ...filters, param_raw: e.target.value })} /></label>
-          <label>来源表<input value={filters.source_sheet} onChange={(e) => setFilters({ ...filters, source_sheet: e.target.value })} /></label>
-          <label>来源
-            <select value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })}>
-              <option value="">全部</option>
-              <option value="manual">手工</option>
-              <option value="standard_import">标准导入</option>
-              <option value="mapped_import">映射导入</option>
-            </select>
-          </label>
           <label>订单状态
             <select value={filters.status} onChange={(e) => setFilters({ ...filters, status: e.target.value })}>
               <option value="">全部</option>
@@ -1933,52 +2211,85 @@ function OrdersPage() {
               <option value="draft_pending,pending_recalc">待确认或待重算</option>
             </select>
           </label>
-          <label>行状态
-            <select value={filters.line_status} onChange={(e) => setFilters({ ...filters, line_status: e.target.value })}>
-              <option value="">全部</option>
-              <option value="pending">待确认</option>
-              <option value="invalid">校验失败</option>
-              <option value="success">成功</option>
-              <option value="failed">失败</option>
-              <option value="stale">待重算</option>
-              <option value="failed,invalid">失败或校验失败</option>
-            </select>
-          </label>
-          <button type="submit" className="secondary">查询</button>
-          <button type="button" className="secondary" onClick={() => { setFilters(emptyOrderFilters); setSelected([]); load(1, emptyOrderFilters).catch((err) => setError(err.message)) }}>重置</button>
+          <div className="toolbar-actions">
+            <button type="submit" className="secondary">查询</button>
+            <button type="button" className="secondary" onClick={() => { setFilters(emptyOrderFilters); setSelected([]); load(1, emptyOrderFilters).catch((err) => setError(err.message)) }}>重置</button>
+            <button type="button" className="secondary" onClick={() => setMoreFilters((v) => !v)}>{moreFilters ? '收起条件' : '更多条件'}</button>
+          </div>
         </form>
+        {moreFilters && (
+          <form className="row more-filters" onSubmit={(e) => { e.preventDefault(); setSelected([]); load(1, filters).catch((err) => setError(err.message)) }}>
+            <label>系统单号<input value={filters.order_no} onChange={(e) => setFilters({ ...filters, order_no: e.target.value })} /></label>
+            <label>订单号<input value={filters.customer_order_no} onChange={(e) => setFilters({ ...filters, customer_order_no: e.target.value })} /></label>
+            <label>项目名称<input value={filters.project_name} onChange={(e) => setFilters({ ...filters, project_name: e.target.value })} /></label>
+            <label>日期<input value={filters.order_date} onChange={(e) => setFilters({ ...filters, order_date: e.target.value })} /></label>
+            <label>客户物料号<input value={filters.customer_material_code} onChange={(e) => setFilters({ ...filters, customer_material_code: e.target.value })} /></label>
+            <label>产品名称<input value={filters.product_name} onChange={(e) => setFilters({ ...filters, product_name: e.target.value })} /></label>
+            <label>规格型号<input value={filters.spec} onChange={(e) => setFilters({ ...filters, spec: e.target.value })} /></label>
+            <label>单位<input value={filters.unit} onChange={(e) => setFilters({ ...filters, unit: e.target.value })} /></label>
+            <label>参数<input value={filters.param_raw} onChange={(e) => setFilters({ ...filters, param_raw: e.target.value })} /></label>
+            <label>来源表<input value={filters.source_sheet} onChange={(e) => setFilters({ ...filters, source_sheet: e.target.value })} /></label>
+            <label>来源
+              <select value={filters.source} onChange={(e) => setFilters({ ...filters, source: e.target.value })}>
+                <option value="">全部</option>
+                <option value="manual">手工</option>
+                <option value="standard_import">标准导入</option>
+                <option value="mapped_import">映射导入</option>
+              </select>
+            </label>
+            <label>行状态
+              <select value={filters.line_status} onChange={(e) => setFilters({ ...filters, line_status: e.target.value })}>
+                <option value="">全部</option>
+                <option value="pending">待确认</option>
+                <option value="invalid">校验失败</option>
+                <option value="success">成功</option>
+                <option value="failed">失败</option>
+                <option value="stale">待重算</option>
+                <option value="failed,invalid">失败或校验失败</option>
+              </select>
+            </label>
+            <button type="submit" className="secondary">按更多条件查询</button>
+          </form>
+        )}
         {canEdit && (
           <div className="row batch-bar">
-            <span className="muted">已选 {selected.length} 行</span>
-            <button type="button" className="edit" onClick={() => applyBatch('confirm', false)}>批量确认所选</button>
+            <span className="batch-count">已选 {selected.length} 行</span>
+            <button type="button" className="edit" disabled={!selected.length} onClick={() => applyBatch('confirm', false)}>确认所选</button>
             <button type="button" className="secondary" onClick={() => applyBatch('confirm', true)}>按筛选结果确认</button>
-            <button type="button" className="danger" onClick={() => applyBatch('delete', false)}>批量删除所选</button>
+            <button type="button" className="danger" disabled={!selected.length} onClick={() => applyBatch('delete', false)}>删除所选</button>
             <button type="button" className="danger" onClick={() => applyBatch('delete', true)}>按筛选结果删除</button>
-            <button type="button" className="secondary" onClick={() => setSelected([])}>清空选择</button>
-            <span className="muted">批量确认或删除会处理所选行所属的整张订单</span>
+            <button type="button" className="secondary" disabled={!selected.length} onClick={() => setSelected([])}>清空选择</button>
+            <span className="muted">批量操作会处理所选行所属的整张订单</span>
           </div>
         )}
+        <div className="table-tools">
+          <span className="muted">本页 {rows.length} 行</span>
+          <button type="button" className="secondary" onClick={() => setShowAllCols((v) => !v)}>{showAllCols ? '只看业务列' : '显示全部列'}</button>
+        </div>
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
-                {canEdit && <th><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
-                <th>系统单号</th>
-                {listFields.map((f) => <th key={f.key}>{f.label}</th>)}
+                {canEdit && <th className="col-pin"><input type="checkbox" checked={rows.length > 0 && rows.every((r) => selected.includes(r.id))} onChange={togglePage} /></th>}
+                <th className={canEdit ? 'col-pin-2' : 'col-pin'}>系统单号</th>
+                {(showAllCols ? listFields : listFields.filter((f) => ORDER_LIST_PRIMARY.includes(f.label))).map((f) => <th key={f.key}>{f.label}</th>)}
                 <th>状态</th>
-                <th></th>
+                <th className="col-actions">操作</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((o) => (
                 <tr key={o.id}>
-                  {canEdit && <td><input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggleOne(o.id)} /></td>}
-                  <td>{o.order_no}</td>
-                  {listFields.map((f) => <td key={f.key}>{fieldText((o.display_fields || {})[f.label])}</td>)}
-                  <td><span className={`badge ${String(o.status).includes('success') ? 'success' : String(o.status).includes('fail') ? 'failed' : 'pending'}`}>{o.status}</span></td>
-                  <td><Link to={`/orders/${o.order_id}`}>打开</Link></td>
+                  {canEdit && <td className="col-pin"><input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggleOne(o.id)} /></td>}
+                  <td className={canEdit ? 'col-pin-2' : 'col-pin'}>{o.order_no}</td>
+                  {(showAllCols ? listFields : listFields.filter((f) => ORDER_LIST_PRIMARY.includes(f.label))).map((f) => (
+                    <td key={f.key} className={f.label === '产品名称' || f.label === '规格型号' || f.label === '参数' ? 'cell-clip' : ''}>{fieldText((o.display_fields || {})[f.label])}</td>
+                  ))}
+                  <td><span className={`badge ${String(o.status).includes('success') ? 'success' : String(o.status).includes('fail') ? 'failed' : 'pending'}`}>{ORDER_STATUS_LABEL[o.status] || o.status}</span></td>
+                  <td className="col-actions"><Link className="btn secondary" to={`/orders/${o.order_id}`}>打开</Link></td>
                 </tr>
               ))}
+              {rows.length === 0 && <tr><td colSpan={canEdit ? 6 : 5} className="muted">没有符合条件的订单</td></tr>}
             </tbody>
           </table>
         </div>
@@ -1988,8 +2299,8 @@ function OrdersPage() {
   )
 }
 
-function OrderDetailPage() {
-  const { id } = useParams()
+function OrderDetailPage({ id: idProp }) {
+  const id = idProp
   const [order, setOrder] = useState(null)
   const [details, setDetails] = useState([])
   const [summary, setSummary] = useState([])
@@ -2037,8 +2348,13 @@ function OrderDetailPage() {
   return (
     <div>
       <div className="card">
-        <h2>订单 {order.order_no}</h2>
-        <p>订单号：{order.customer_order_no || '-'} · 客户：{order.customer_name || '-'} · 日期：{order.order_date || '-'} · 项目：{order.project_name || '-'} · 来源表：{order.source_sheet || '-'} · 状态：{order.status} · 来源：{order.source}</p>
+        <div className="page-head">
+          <div>
+            <h2>订单 {order.order_no}</h2>
+            <p className="muted">订单号：{order.customer_order_no || '-'} · 客户：{order.customer_name || '-'} · 日期：{order.order_date || '-'} · 项目：{order.project_name || '-'} · 来源表：{order.source_sheet || '-'} · 状态：{ORDER_STATUS_LABEL[order.status] || order.status}</p>
+          </div>
+          <Link className="btn secondary" to="/orders">返回列表</Link>
+        </div>
         <div className="row">
           <button onClick={confirm}>确认并计算</button>
           <label>明细模板
@@ -2085,7 +2401,7 @@ function OrderDetailPage() {
                   <tr key={l.id}>
                     <td>{l.line_no}</td>
                     {keys.map((key) => <td key={key}>{fieldText((l.display_fields || {})[key])}</td>)}
-                    <td>{l.status}</td>
+                    <td>{LINE_STATUS_LABEL[l.status] || l.status}</td>
                     <td>{l.failure_reason}</td>
                   </tr>
                 )
@@ -2122,7 +2438,7 @@ function OrderDetailPage() {
               <tr key={s.material_code}>
                 <td>{s.material_code}</td>
                 <td>{s.material_name}</td>
-                <td>{s.material_type}</td>
+                <td>{MATERIAL_TYPE_LABEL[s.material_type] || s.material_type}</td>
                 <td>{s.unit}</td>
                 <td>{s.quantity}</td>
               </tr>
@@ -2145,8 +2461,11 @@ function ExportTemplatesPage() {
   const [dataset, setDataset] = useState('summary')
   const [fields, setFields] = useState([])
   const [templates, setTemplates] = useState([])
-  const [editingId, setEditingId] = useState(null)
-  const [form, setForm] = useState({ name: '', dataset: 'summary', is_default: false, remark: '', columns: [] })
+  const emptyExportForm = { name: '', dataset: 'summary', is_default: false, remark: '', columns: [] }
+  const [editingId, setEditingId, clearEditingId, editingRestored] = usePersistedState('exports.editingId', null)
+  const [form, setForm, clearForm, formRestored] = usePersistedState('exports.form', emptyExportForm, {
+    isBlank: (value) => blankText(value?.name) && blankText(value?.remark) && !value?.is_default,
+  })
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -2162,14 +2481,14 @@ function ExportTemplatesPage() {
 
   useEffect(() => {
     load(dataset).then((fieldData) => {
-      if (canEdit) startCreate(fieldData)
+      if (canEdit && !formRestored && !editingRestored) startCreate(fieldData)
     }).catch((e) => setError(e.message))
   }, [dataset])
 
   function startCreate(fieldData = { fields, defaults: [] }) {
     const defaults = (fieldData.defaults || []).map((col, index) => ({ ...col, sort_order: index + 1 }))
-    setEditingId(null)
-    setForm({
+    clearEditingId(null)
+    clearForm({
       name: '',
       dataset,
       is_default: false,
@@ -2221,7 +2540,7 @@ function ExportTemplatesPage() {
       if (editingId) await api.exportTemplates.update(editingId, payload)
       else await api.exportTemplates.create(payload)
       setMsg('导出模板已保存，后续导出可直接选用')
-      setEditingId(null)
+      clearEditingId(null)
       await load(dataset)
       startCreate(await api.exportTemplates.fields(dataset))
     } catch (err) { setError(err.message) }
@@ -2231,16 +2550,20 @@ function ExportTemplatesPage() {
     if (!window.confirm(`确认删除导出模板 ${item.name}？`)) return
     try {
       await api.exportTemplates.remove(item.id)
-      if (editingId === item.id) setEditingId(null)
+      if (editingId === item.id) clearEditingId(null)
       await load(dataset)
     } catch (err) { setError(err.message) }
   }
 
   return (
     <div>
+      <div className="page-head">
+        <div>
+          <h2>导出模板</h2>
+          <p className="muted">把系统字段映射成其他系统需要的列名，保存后可反复使用。也可以增加固定值列，例如仓库编码。</p>
+        </div>
+      </div>
       <div className="card">
-        <h2>导出模板</h2>
-        <p className="muted">把系统字段映射成其他系统需要的列名，保存后可反复使用。也可以增加固定值列，例如仓库编码。</p>
         <div className="row">
           <label>导出类型
             <select value={dataset} onChange={(e) => setDataset(e.target.value)}>
@@ -2250,6 +2573,7 @@ function ExportTemplatesPage() {
           </label>
           {canEdit && <button type="button" onClick={() => api.exportTemplates.fields(dataset).then(startCreate).catch((err) => setError(err.message))}>新建模板</button>}
         </div>
+        <DraftNotice show={formRestored || editingRestored} onDiscard={() => api.exportTemplates.fields(dataset).then(startCreate).catch((err) => setError(err.message))} />
         {error && <p className="error">{error}</p>}
         {msg && <p className="ok">{msg}</p>}
         <table>
@@ -2321,18 +2645,44 @@ function ExportTemplatesPage() {
   )
 }
 
-export default function App() {
+function Workspace() {
+  const location = useLocation()
+  const path = location.pathname
+  const active = pageId(path)
+  const orderId = path.match(/^\/orders\/(\d+)/)?.[1] || ''
+  const [authTick, setAuthTick] = useState(0)
+  const [mounted, setMounted] = useState(() => new Set([getToken() ? active : 'home']))
+
+  useEffect(() => {
+    setMounted((prev) => {
+      if (prev.has(active)) return prev
+      const next = new Set(prev)
+      next.add(active)
+      return next
+    })
+  }, [active])
+
+  if (!getToken()) {
+    if (path !== '/') return <Navigate to="/" replace />
+    return <HomePage key={`guest-${authTick}`} onAuthed={() => setAuthTick((n) => n + 1)} />
+  }
+
   return (
-    <Routes>
-      <Route path="/login" element={<Navigate to="/" replace />} />
-      <Route path="/" element={<HomeRoute />} />
-      <Route path="/orders" element={<RequireAuth><OrdersPage /></RequireAuth>} />
-      <Route path="/orders/:id" element={<RequireAuth><OrderDetailPage /></RequireAuth>} />
-      <Route path="/materials" element={<RequireAuth><MaterialsPage /></RequireAuth>} />
-      <Route path="/params" element={<RequireAuth><ParamsPage /></RequireAuth>} />
-      <Route path="/boms" element={<RequireAuth><BomsPage /></RequireAuth>} />
-      <Route path="/customers" element={<RequireAuth><CustomersPage /></RequireAuth>} />
-      <Route path="/export-templates" element={<RequireAuth><ExportTemplatesPage /></RequireAuth>} />
-    </Routes>
+    <Shell>
+      {mounted.has('home') && <KeepAlive id="home" active={active}><HomePage key={`user-${authTick}`} /></KeepAlive>}
+      {mounted.has('orders') && <KeepAlive id="orders" active={active}><OrdersPage /></KeepAlive>}
+      {mounted.has('order-detail') && orderId && (
+        <KeepAlive id="order-detail" active={active}><OrderDetailPage key={orderId} id={orderId} /></KeepAlive>
+      )}
+      {mounted.has('materials') && <KeepAlive id="materials" active={active}><MaterialsPage /></KeepAlive>}
+      {mounted.has('params') && <KeepAlive id="params" active={active}><ParamsPage /></KeepAlive>}
+      {mounted.has('boms') && <KeepAlive id="boms" active={active}><BomsPage /></KeepAlive>}
+      {mounted.has('customers') && <KeepAlive id="customers" active={active}><CustomersPage /></KeepAlive>}
+      {mounted.has('exports') && <KeepAlive id="exports" active={active}><ExportTemplatesPage /></KeepAlive>}
+    </Shell>
   )
+}
+
+export default function App() {
+  return <Workspace />
 }
